@@ -14,6 +14,9 @@ DEFAULTS = {
     "ui_mode": "single",
     "banner_style": "classic",
     "banner_text": "",
+    # Nginx dynamic /<port>/ forward allowlist (Channel404 allows any
+    # port; we restrict to our own protocol ports by default).
+    "nginx_forward_ports": [22, 80, 443, 444, 2222, 8080, 8443, 8445],
 }
 THEMES = {
     "purple": {"banner": "35", "title": "36", "menu": "32", "accent": "33",

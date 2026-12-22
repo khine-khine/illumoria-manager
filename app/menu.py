@@ -1,7 +1,7 @@
 import getpass, os, re, shutil, subprocess, sys, time, unicodedata
 from . import backup, db, phase4, protocols, quota, system, tools, users
 
-VERSION = "v0.6.0-404ui"
+VERSION = "v0.6.1-nginx-fwd"
 # old color name -> theme role
 _ROLE = {"purple": "banner", "cyan": "title", "yellow": "accent",
          "green": "menu", "red": "error", "blue": "line", "dim": "dim"}
@@ -41,7 +41,8 @@ def _center(text, width):
 
 def header():
     if sys.stdout.isatty():
-        print("\033[2J\033[H", end="")
+        # Full clear incl. scrollback (Termius keeps old header otherwise).
+        print("\033[H\033[2J\033[3J", end="", flush=True)
     width = min(term_width(), 78)
     print(c("purple", "-" * width))
     for line in BANNER.strip("\n").split("\n"):

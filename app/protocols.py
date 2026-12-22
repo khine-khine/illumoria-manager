@@ -317,12 +317,57 @@ def uninstall_ws_proxy():
     return "WS/WSS proxy removed (cert kept)"
 
 # ------------------------------------------------------------------ nginx
-def install_nginx():
-    apt_install("nginx")
-    if is_dnf():
-        write("/etc/nginx/conf.d/illumoria.conf", """server {
+NGINX_FORWARD_DEFAULT = [22, 80, 443, 444, 2222, 8080, 8443, 8445]
+
+def nginx_forward_ports():
+    """Allowlist for dynamic /<port>/ forward, from manager config.
+
+    Channel404 forwards to ANY local port; we restrict to our own
+    protocol ports (config key nginx_forward_ports in config.json)."""
+    try:
+        import json
+        ports = json.load(open(BASE + "/config.json")).get(
+            "nginx_forward_ports", NGINX_FORWARD_DEFAULT)
+        clean = sorted({int(p) for p in ports if 1 <= int(p) <= 65535})
+        return clean or list(NGINX_FORWARD_DEFAULT)
+    except Exception:
+        return list(NGINX_FORWARD_DEFAULT)
+
+def nginx_grpc_supported():
+    """grpc_pass needs ngx_http_grpc_module (built with http_v2)."""
+    try:
+        out = subprocess.run(["nginx", "-V"], stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT,
+                             universal_newlines=True, timeout=10).stdout
+        return "http_v2_module" in out or "grpc" in out
+    except Exception:
+        return False
+
+def nginx_config():
+    ports = nginx_forward_ports()
+    allow = "|".join(str(p) for p in ports)
+    grpc = ""
+    if nginx_grpc_supported():
+        grpc = """
+        # gRPC (VLESS/Trojan gRPC transport) goes to grpc_pass.
+        if ($content_type ~* "application/grpc") {
+            error_page 418 = @illumoria_grpc;
+            return 418;
+        }"""
+    grpc_location = ""
+    if nginx_grpc_supported():
+        grpc_location = """
+    location @illumoria_grpc {
+        grpc_pass grpc://127.0.0.1:$fwdport;
+        grpc_set_header Host $host;
+        grpc_read_timeout 86400s;
+        grpc_send_timeout 86400s;
+    }
+"""
+    return """server {
     listen 8880;
     server_name %s;
+    # Default: WebSocket upgrade reverse-proxy to WS proxy :80.
     location / {
         proxy_pass http://127.0.0.1:80;
         proxy_http_version 1.1;
@@ -331,27 +376,42 @@ def install_nginx():
         proxy_set_header Host $host;
         proxy_read_timeout 86400s;
         proxy_send_timeout 86400s;
+        proxy_buffering off;
     }
-}
-""" % DOMAIN)
+    # Dynamic forward (Channel404-style): /<port>/... -> 127.0.0.1:<port>
+    # Allowlist only (%s); other ports get 403. Edit
+    # nginx_forward_ports in %s/config.json, then reinstall nginx.
+    location ~ ^/(?<fwdport>\\d+)/(?<fwdpath>.*)$ {
+        if ($fwdport !~ "^(%s)$") {
+            return 403;
+        }%s
+        proxy_pass http://127.0.0.1:$fwdport;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header Host $host;
+        proxy_read_timeout 86400s;
+        proxy_send_timeout 86400s;
+        proxy_buffering off;
+    }
+%s}
+""" % (DOMAIN, ", ".join(str(p) for p in ports), BASE, allow, grpc,
+       grpc_location)
+
+def install_nginx():
+    apt_install("nginx")
+    conf = nginx_config()
+    grpc_note = " + gRPC" if nginx_grpc_supported() else " (no gRPC module)"
+    fwd_note = ("dynamic /<port>/ forward allowlist %s%s"
+                % (",".join(str(p) for p in nginx_forward_ports()), grpc_note))
+    if is_dnf():
+        write("/etc/nginx/conf.d/illumoria.conf", conf)
         run(["nginx", "-t"])
         run(["systemctl", "enable", "--now", "nginx"])
         run(["systemctl", "restart", "nginx"])
-        return "Nginx on 8880/tcp (RHEL conf.d) reverse-proxying WS upgrade to :80"
-    write("/etc/nginx/sites-available/illumoria", """server {
-    listen 8880;
-    server_name %s;
-    location / {
-        proxy_pass http://127.0.0.1:80;
-        proxy_http_version 1.1;
-        proxy_set_header Upgrade $http_upgrade;
-        proxy_set_header Connection "upgrade";
-        proxy_set_header Host $host;
-        proxy_read_timeout 86400s;
-        proxy_send_timeout 86400s;
-    }
-}
-""" % DOMAIN)
+        return ("Nginx on 8880/tcp (RHEL conf.d) WS reverse-proxy to :80, "
+                + fwd_note)
+    write("/etc/nginx/sites-available/illumoria", conf)
     link = "/etc/nginx/sites-enabled/illumoria"
     if not os.path.lexists(link):
         os.symlink("/etc/nginx/sites-available/illumoria", link)
@@ -362,8 +422,8 @@ def install_nginx():
     run(["nginx", "-t"])
     run(["systemctl", "enable", "--now", "nginx"])
     run(["systemctl", "restart", "nginx"])
-    return ("Nginx on 8880/tcp reverse-proxying WebSocket upgrade to "
-            "WS proxy :80 (install ws-proxy too)")
+    return ("Nginx on 8880/tcp WS reverse-proxy to :80 (install ws-proxy "
+            "too), " + fwd_note)
 
 def uninstall_nginx():
     run(["systemctl", "disable", "--now", "nginx"], check=False)
@@ -668,4 +728,21 @@ def info(name):
         lines.append("Server entry: cat %s/psiphon/server-entry.dat" % BASE)
     if name in ("ssl-tunnel", "ws-proxy"):
         lines.append("Cert: %s" % ("Let's Encrypt" if le_cert() else "self-signed"))
+    if name == "nginx":
+        ports = nginx_forward_ports()
+        lines.append("Dynamic forward: /<port>/... -> 127.0.0.1:<port> "
+                     "(Channel404-style, but allowlist only: %s; "
+                     "other ports 403)"
+                     % ",".join(str(p) for p in ports))
+        lines.append("Allowlist edit: nginx_forward_ports in %s/config.json, "
+                     "then reinstall nginx" % BASE)
+        lines.append("gRPC: %s (application/grpc -> grpc_pass)"
+                     % ("supported" if nginx_grpc_supported()
+                        else "not supported by this nginx build"))
+        lines.append("Payload (WS via nginx): GET / HTTP/1.1[crlf]Host: %s"
+                     "[crlf]Upgrade: websocket[crlf][crlf]  port 8880" % DOMAIN)
+        lines.append("Payload (SSH direct): GET /22/ HTTP/1.1[crlf]Host: %s"
+                     "[crlf]Upgrade: websocket[crlf][crlf]  port 8880" % DOMAIN)
+        lines.append("Payload (SSL tunnel): GET /444/ HTTP/1.1[crlf]Host: %s"
+                     "[crlf]Upgrade: websocket[crlf][crlf]  port 8880" % DOMAIN)
     return "\n".join(lines)

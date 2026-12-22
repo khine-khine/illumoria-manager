@@ -1,4 +1,4 @@
-# Illumoria Manager (Phase 1 + 2 + 3 + 4 + 404-UI) — v0.6.0-404ui
+# Illumoria Manager (Phase 1 + 2 + 3 + 4 + 404-UI) — v0.6.1-nginx-fwd
 
 ကိုယ်ပိုင် SSH tunneling server manager — terminal menu (`menu`) နဲ့ SSH account တွေနဲ့ protocol တွေ စီမံတယ်။ License key / IP စစ်တာ လုံးဝမပါဘူး။ Third-party autoscript installer မသုံးဘူး — apt package, official source build (badvpn, dnstt, psiphon), official 3x-ui release, ကိုယ်ပိုင် Python server (WS proxy, UDP relay) ပဲ သုံးတယ်။
 
@@ -43,7 +43,7 @@ Menu → Protocol & Panel Management မှာ တစ်ခုချင်း In
 | SSL Tunnel | 444/tcp | stunnel TLS → SSH 22, Let's Encrypt cert (auto-renew) |
 | DNSTT SlowDNS | 53/udp | source build (bamsoftware/dnstt), NS `dns.bgtest.illumoria.my.id`, pubkey menu Info မှာ ပြတယ် |
 | Websockets Proxy | 80/tcp + 8443/tcp (WSS) | ကိုယ်ပိုင် WS→SSH proxy, framed + plain payload နှစ်မျိုးလုံး, WSS Let's Encrypt cert |
-| Nginx Proxy | 8880/tcp | WebSocket upgrade ကို WS proxy :80 ဆီ reverse proxy |
+| Nginx Proxy | 8880/tcp | WebSocket upgrade ကို WS proxy :80 ဆီ reverse proxy + dynamic `/<port>/` forward (allowlist) + gRPC support |
 | OpenVPN | 1194/udp + 7505/tcp | PAM username/password auth (managed account ပဲ), client file `/etc/illumoria-manager/openvpn/client-udp.ovpn` / `client-tcp.ovpn`, NAT အပါ |
 | X-UI Panel | random port | official 3x-ui release, credential `/etc/illumoria-manager/x-ui.env` (root only) |
 | ZiVPN-equivalent | 5667/udp | ကိုယ်ပိုင် ILLU-ZI1 auth UDP tunnel → SSH — official ZiVPN app နဲ့ မကိုက်ဘူး |
@@ -60,6 +60,7 @@ Menu → Protocol & Panel Management မှာ တစ်ခုချင်း In
 - **BadVPN**: SSH ချိတ်ပြီး UDP gateway `127.0.0.1:7300`
 - **OpenVPN**: `client-udp.ovpn` import, username/password ထည့်
 - **HCR-equivalent**: SSH+SSL mode, port 8445, SNI `bgtest.illumoria.my.id`
+- **Nginx dynamic forward**: port 8880, path `/22/` ဆိုရင် sshd, `/444/` ဆိုရင် SSL tunnel, `/80/` ဆိုရင် WS proxy ဆီ forward — payload ဥပမာ `GET /22/ HTTP/1.1[crlf]Host: bgtest.illumoria.my.id[crlf]Upgrade: websocket[crlf][crlf]`။ Channel404 က port အားလုံး forward ပေးပေမယ့် Illumoria က allowlist (22/80/443/444/2222/8080/8443/8445) ပဲ ပေးတယ်၊ ကျန်တဲ့ port 403 ပြန်တယ် (SSRF/local service ထိခိုက်မှု ကာကွယ်ဖို့)။ Allowlist ပြောင်းချင်ရင် `/etc/illumoria-manager/config.json` ထဲ `nginx_forward_ports` ပြင်ပြီး `menu proto-install nginx` ပြန် run။ gRPC transport (content-type `application/grpc`) ဆိုရင် `grpc_pass` နဲ့ forward တယ် (nginx build မှာ http_v2 module ပါမှသာ၊ မပါရင် အလိုအလျောက် ချန်ထားတယ်)
 - **UDP relay / ZiVPN-equivalent**: ကိုယ်ပိုင် client လိုတယ် — handshake `ILLU-UDP1 user pass` (36712) / `ILLU-ZI1 user pass` (5667) ပို့ပြီး SSH stream ဆက်ပို့
 
 
