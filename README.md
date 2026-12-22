@@ -1,0 +1,149 @@
+# Illumoria Manager (Phase 1 + 2 + 3 + 4) — v0.4.0-phase4
+
+ကိုယ်ပိုင် SSH tunneling server manager — terminal menu (`menu`) နဲ့ SSH account တွေနဲ့ protocol တွေ စီမံတယ်။ License key / IP စစ်တာ လုံးဝမပါဘူး။ Third-party autoscript installer မသုံးဘူး — apt package, official source build (badvpn, dnstt, psiphon), official 3x-ui release, ကိုယ်ပိုင် Python server (WS proxy, UDP relay) ပဲ သုံးတယ်။
+
+## တပ်ဆင်နည်း
+
+```bash
+sudo -i
+git clone https://github.com/khine-khine/illumoria-manager.git
+cd illumoria-manager
+bash install.sh
+menu
+```
+
+တစ်ကြောင်းထဲ install (private repo မို့ GitHub auth လိုတယ်):
+
+```bash
+sudo -i; git clone https://github.com/khine-khine/illumoria-manager.git && cd illumoria-manager && bash install.sh && menu
+```
+
+OS support: Ubuntu/Debian (apt) + AlmaLinux/RHEL (dnf + EPEL). Alma8 Python 3.6 အတွက် code က 3.7+ feature (capture_output/text=) မသုံးထားဘူး။
+
+Installer က `/opt/illumoria-manager` ထဲ တင်ပြီး `/usr/local/bin/menu` symlink လုပ်တယ်။ ထပ်ခါထပ်ခါ run လည်း အဆင်ပြေတယ် (idempotent)။ sshd config ကို backup အရင်ယူပြီး managed group အတွက် drop-in config ထည့်တယ်။ SSH port တွေ: 22 / 2222 / 443။
+
+Domain က default `bgtest.illumoria.my.id` (env `ILLUMORIA_DOMAIN` နဲ့ ပြောင်းနိုင်), SlowDNS NS က `dns.<domain>`။
+
+## လုပ်ဆောင်ချက်များ (Phase 1)
+
+- **User Management** — account ဆောက် (default 30 ရက် / quota unlimited / connection 1), trial account (1/2/6/12/24 နာရီ, အချိန်ပြည့်ရင် auto-delete), list, delete/lock/unlock/renew — batch ရွေးချယ်မှု `1 3 5` နဲ့ `1-4` range ရတယ်
+- **Quota** — user တစ်ယောက်ချင်း traffic (server က ထွက်တဲ့ egress) ကို iptables owner-match counter နဲ့ တိုင်းပြီး GB ပြည့်ရင် auto-lock
+- **Connection limit + expiry** — 5 မိနစ်တစ်ခါ cron checker က စစ်ပြီး ပိုနေတဲ့ session ပိတ်၊ သက်တမ်းကုန်ရင် lock (trial ဆို delete)
+- **SSH banner** — login ဝင်ရင် expiry / quota ကျန် / active session ပြတယ်၊ interactive shell မရဘဲ tunneling ပဲ ရတယ်
+- **Backup/Restore** — DB + config ကို `/root/illumoria-backups/*.tar.gz`
+
+## Protocol များ (Phase 2)
+
+Menu → Protocol & Panel Management မှာ တစ်ခုချင်း Install / Uninstall / Info ရတယ်။ အကုန် systemd service, uninstall လုပ်ရင် service+config ဖြုတ်တယ် (key/PKI က reinstall အတွက် သိမ်းထားတယ်)။
+
+| Protocol | Port | မှတ်ချက် |
+|---|---|---|
+| BadVPN UDP Gateway | 7300/tcp | source build (ambrop72/badvpn), SSH ထဲက UDP gateway အနေနဲ့ 127.0.0.1:7300 |
+| UDP Custom Relay | 36712/udp | ကိုယ်ပိုင် ILLU-UDP1 auth protocol (`ILLU-UDP1 <user> <pass>`) — ePro UDP Custom နဲ့ မကိုက်ဘူး (အောက်ကြည့်) |
+| SSL Tunnel | 444/tcp | stunnel TLS → SSH 22, Let's Encrypt cert (auto-renew) |
+| DNSTT SlowDNS | 53/udp | source build (bamsoftware/dnstt), NS `dns.bgtest.illumoria.my.id`, pubkey menu Info မှာ ပြတယ် |
+| Websockets Proxy | 80/tcp + 8443/tcp (WSS) | ကိုယ်ပိုင် WS→SSH proxy, framed + plain payload နှစ်မျိုးလုံး, WSS Let's Encrypt cert |
+| Nginx Proxy | 8880/tcp | WebSocket upgrade ကို WS proxy :80 ဆီ reverse proxy |
+| OpenVPN | 1194/udp + 7505/tcp | PAM username/password auth (managed account ပဲ), client file `/etc/illumoria-manager/openvpn/client-udp.ovpn` / `client-tcp.ovpn`, NAT အပါ |
+| X-UI Panel | random port | official 3x-ui release, credential `/etc/illumoria-manager/x-ui.env` (root only) |
+| ZiVPN-equivalent | 5667/udp | ကိုယ်ပိုင် ILLU-ZI1 auth UDP tunnel → SSH — official ZiVPN app နဲ့ မကိုက်ဘူး |
+| HCR-equivalent | 8445/tcp | TLS tunnel → SSH, Let's Encrypt cert, SNI domain — official HCR client နဲ့ မကိုက်ဘူး၊ SSH+SSL mode သုံး |
+| DT Proxy-equivalent | 8080/tcp | HTTP payload (101) / CONNECT / plain SSH → SSH — official DTunnel app DTunnel-protocol mode မကိုက်ဘူး၊ SSH+payload mode ရတယ် |
+| Psiphon | 8444/tcp | official open-source psiphond (OSSH) source build, server entry `/etc/illumoria-manager/psiphon/server-entry.dat` |
+
+### Phone app နဲ့ ချိတ်နည်း (ဥပမာ HTTP Injector)
+
+- **SSH Direct**: host `bgtest.illumoria.my.id`, port 443 (သို့ 22/2222), username/password
+- **SSH + SSL**: SSL tunnel mode, host အတူ, port 444, SNI `bgtest.illumoria.my.id`
+- **SSH + WebSocket**: WS mode, host အတူ, port 80 (WSS ဆို 8443), payload `GET / HTTP/1.1[crlf]Host: bgtest.illumoria.my.id[crlf]Upgrade: websocket[crlf][crlf]`
+- **SlowDNS**: DNSTT mode, NS `dns.bgtest.illumoria.my.id`, pubkey menu Info မှာယူ, SSH host/port 22
+- **BadVPN**: SSH ချိတ်ပြီး UDP gateway `127.0.0.1:7300`
+- **OpenVPN**: `client-udp.ovpn` import, username/password ထည့်
+- **HCR-equivalent**: SSH+SSL mode, port 8445, SNI `bgtest.illumoria.my.id`
+- **UDP relay / ZiVPN-equivalent**: ကိုယ်ပိုင် client လိုတယ် — handshake `ILLU-UDP1 user pass` (36712) / `ILLU-ZI1 user pass` (5667) ပို့ပြီး SSH stream ဆက်ပို့
+
+
+## System Tools (Phase 3)
+
+Menu → System Tools မှာ:
+
+- **Traffic Monitor** — vnstat (eth0) today/month/total RX/TX + user usage top list; **Live Bandwidth** က /proc/net/dev ကနေ စက္ကန့်အလိုက် RX/TX KB/s ပြတယ်
+- **Online Users / Kick** — ချိတ်နေတဲ့ managed user တွေ (SSH session + OpenVPN) စာရင်းနဲ့ kick လုပ်လို့ရတယ်။ Header Online Sessions ကလည်း tunnel session တွေပါ မှန်မှန်ကန်ကန် ရေတွက်တယ်
+- **Anti-Torrent** — on/off toggle။ Torrent port တွေ (6881-6889, 6969, 1337, 2710, 51413, 8999) နဲ့ payload string (BitTorrent protocol စသည်) ကို iptables DROP လုပ်တယ်၊ reboot နောက်လည်း config အရ ပြန်တက်တယ်။ SSH/VPN port တွေ မထိဘူး
+- **Speedtest** — Cloudflare speed endpoint နဲ့ ping/download/upload တိုင်းတယ် (package အပို မလိုဘူး)
+- **System Info** — OS/hostname/uptime/load/RAM/swap/disk/CPU/domain/theme
+- **Service Status / Restart a Service** — illumoria service အကုန် + ssh/cron/nginx/x-ui/vnstat အခြေအနေ၊ confirm ရိုက်မှ restart လုပ်တယ်
+- **Logs** — manager log / ssh journal tail
+- **Auto Reboot** — နေ့တိုင်း အချိန်သတ်မှတ် reboot (cron)၊ on/off
+- **Menu Theme** — purple / ocean / sunset / forest / mono (5 မျိုး)၊ config မှာ သိမ်းထားတယ်
+- **Domain** — config မှာ domain ပြောင်းတယ် (DNS ညွှန်ပြီးမှ၊ cert အသစ် `menu proto-install letsencrypt` နဲ့ ပြန်ထုတ်ရမယ်)
+
+Menu → Backup & Restore မှာ **Auto Backup** ပါတယ် — နေ့တိုင်း အချိန်သတ်မှတ် backup + နောက်ဆုံး N ခုပဲ သိမ်းပြီး အဟောင်း auto ဖျက်တယ် (retention)။
+
+Setting တွေ `/etc/illumoria-manager/config.json` (root only) မှာ သိမ်းတယ်။
+
+## CLI (စမ်းသပ်ရန်)
+
+```bash
+menu add-user USER PASS [DAYS] [QUOTA_GB] [CONN]
+menu add-trial USER PASS HOURS
+menu list-users
+menu del-user USER
+menu lock-user USER
+menu unlock-user USER
+menu renew-user USER DAYS
+menu proto-status
+menu proto-install NAME     # badvpn udp-custom ssl-tunnel dnstt ws-proxy nginx zivpn hcr psiphon openvpn x-ui letsencrypt
+menu proto-uninstall NAME
+menu proto-info NAME
+menu --cron-check
+menu traffic | traffic-live | speedtest | online | sysinfo | services
+menu kick USER
+menu anti-torrent on|off|status
+menu auto-backup on|off|status [HH:MM] [KEEP] | auto-backup-run
+menu auto-reboot on|off|status [HH:MM]
+menu theme list | theme set NAME
+menu logs [manager|ssh]
+menu domain [set DOMAIN]
+menu restart-service NAME
+```
+
+## မှတ်ချက် / ကန့်သတ်ချက်
+
+- Quota က egress (download) traffic ပဲ တိုင်းတယ် — iptables owner match က OUTPUT chain မှာပဲ အလုပ်လုပ်လို့
+- DB က `/etc/illumoria-manager/manager.db` (root only, 600)
+- **UDP Custom / ZiVPN**: ePro UDP Custom နဲ့ ZiVPN က Hysteria-1 အခြေခံ closed-source binary တွေ၊ protocol spec မထုတ်ထားလို့ exact client compatibility က သူတို့ binary မသုံးဘဲ လုပ်မရဘူး။ ဒီ relay တွေက ကိုယ်ပိုင် auth handshake (`ILLU-UDP1 <user> <pass>` / `ILLU-ZI1 <user> <pass>`) နဲ့ SSH stream ကို UDP ထဲ သယ်တယ် — locked/expired/quota/connection limit စစ်တယ်၊ byte usage မှတ်တယ်။ HTTP Custom UDP Custom mode / ZiVPN app နဲ့ မရဘူး
+- **HCR**: proprietary framed protocol, spec မရှိ။ HCR-equivalent က TLS tunnel (8445) — SSH+SSL/stunnel mode နဲ့ ချိတ်ရုံပဲ၊ official HCR client မရဘူး
+- **Psiphon**: official open-source psiphond အစစ်။ Client က server-entry.dat ကို TargetServerEntry ထဲ ထည့်ရတယ် — သာမန် Psiphon app က ကိုယ်ပိုင် server entry လက်မခံဘူး
+- SSL/WSS/HCR cert က Let's Encrypt အစစ် (`menu proto-install letsencrypt`, HTTP-01, Cloudflare token server ပေါ် မတင်ဘူး), auto-renew + deploy hook ပါတယ် (renew ချိန် WS proxy :80 ခဏ ရပ်တယ်)
+- OpenVPN usage ကို manager DB quota ထဲ ပေါင်းတယ် (status log delta), quota ပြည့်ရင် lock + management interface ကနေ disconnect, connection limit လည်း management ကနေ ပိုတာ ပိတ်တယ် (5 မိနစ် cron)
+
+## Phase 4 — Channel404 အားသာချက်များ ပေါင်းစပ်မှု
+
+- **Bulk Create** — prefix + အရေအတွက်၊ password auto-generate၊ စာရင်း `/root/illumoria-bulk-*.txt` (600) သိမ်း။ CLI: `menu bulk-create PREFIX COUNT [DAYS] [QUOTA_GB] [CONN]`
+- **Edit Account** — password / ကျန်ရက် / quota / connection limit ပြောင်း။ CLI: `menu edit-user USER [--password P] [--days N] [--quota GB] [--conn N]`
+- **Client Config Generator** — user တစ်ယောက်အတွက် SSH/SSL/WS/WSS/DT/SlowDNS(DoH မှတ်ချက်အပါ)/OpenVPN/Psiphon setting အစုံ စာသား၊ `/root/illumoria-config-USER.txt` သိမ်း။ Password က server မှာ မသိမ်းထားလို့ config ထုတ်ချိန် ထည့်ပေးမှ ပါတယ်။ CLI: `menu client-config USER [PASSWORD]`
+- **Trial options** — 1h/3h/6h/12h/1d/3d/custom (1-720 နာရီ)
+- **Banner Options** — classic/minimal/boxed style + custom text line၊ config မှာ သိမ်း၊ login banner မှာ ပြတယ်။ CLI: `menu banner set STYLE [TEXT]`
+- **DT Proxy-equivalent** — 8080/tcp payload proxy (အပေါ် table ကြည့်)
+- **Single-screen UI mode** — 404 လို main screen တစ်ခုထဲ အကုန်မြင်ရ၊ System Tools → UI Mode မှာ submenu/single ပြောင်း။ CLI: `menu ui-mode single`
+- **AlmaLinux/dnf support** — installer + protocol installer တွေ apt/dnf နှစ်မျိုးလုံး၊ package name mapping (stunnel4→stunnel, golang-go→golang စသည်)၊ nginx RHEL conf.d layout
+- **Cloudflare Domain Auto-Setup** — System Tools → Cloudflare Domain: API token (root-only `/etc/illumoria-manager/cloudflare-token` 600 သိမ်း၊ log မထုတ်) + domain ထည့်ရင် A record (DNS-only) + SlowDNS NS record ဆောက်/ပြင် (idempotent)၊ domain set + Let's Encrypt cert ထုတ်။ CLI: `CF_API_TOKEN=... menu cf-setup DOMAIN [IP] [--dry-run]`
+
+### Phase 4 CLI အသစ်
+
+```bash
+menu bulk-create PREFIX COUNT [DAYS] [QUOTA_GB] [CONN]
+menu edit-user USER [--password P] [--days N] [--quota GB] [--conn N]
+menu client-config USER [PASSWORD]
+menu banner [set classic|minimal|boxed [TEXT...]]
+menu ui-mode [submenu|single]
+CF_API_TOKEN=... menu cf-setup DOMAIN [IP] [--dry-run]
+menu proto-install dt-proxy
+```
+
+### Phase 4 ကန့်သတ်ချက်
+
+- **DT Proxy**: DTunnel က proprietary protocol (subscription validation အပါ) မို့ official DTunnel app ရဲ့ DTunnel-protocol mode မကိုက်ဘူး။ SSH+payload mode ပဲ ရတယ်
+- **Cloudflare setup**: token အစစ်နဲ့ BG ပေါ် မစမ်းထားဘူး (token ကို server ပေါ် မတင်ချင်လို့) — mock API + dry-run + ရှိပြီးသား bgtest record read-only စစ်ထားတယ်
+- **Alma/dnf**: code + syntax စစ်ထားတယ်၊ SG small မှာ မစမ်းထားဘူး (Channel404 run နေ၊ disk ပြည့်နေ)

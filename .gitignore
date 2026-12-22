@@ -1,0 +1,12 @@
+private/
+*.ovpn
+*.db
+*.tar.gz
+__pycache__/
+*.pyc
+server-entry*.txt
+server-entry*.json
+x-ui.env
+cloudflare-token
+illumoria-bulk-*.txt
+illumoria-config-*.txt

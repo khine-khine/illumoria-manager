@@ -1,0 +1,198 @@
+#!/usr/bin/env python3
+import os, sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from app import checker, db, menu, phase4, protocols, system, tools, users
+
+def usage():
+    print("Usage: menu                      interactive TUI")
+    print("       menu add-user USER PASS [DAYS] [QUOTA_GB] [CONN]")
+    print("       menu add-trial USER PASS HOURS")
+    print("       menu list-users")
+    print("       menu del-user USER | lock-user USER | unlock-user USER")
+    print("       menu renew-user USER DAYS")
+    print("       menu proto-status")
+    print("       menu proto-install NAME | proto-uninstall NAME | proto-info NAME")
+    print("       names: " + " ".join(r[0] for r in protocols.PROTOCOLS))
+    print("       menu --cron-check")
+    print("       menu traffic | traffic-live | speedtest | online | sysinfo | services")
+    print("       menu kick USER")
+    print("       menu anti-torrent on|off|status")
+    print("       menu auto-backup on|off|status [HH:MM] [KEEP] | auto-backup-run")
+    print("       menu auto-reboot on|off|status [HH:MM]")
+    print("       menu theme list | theme set NAME")
+    print("       menu logs [manager|ssh]")
+    print("       menu domain [set DOMAIN]")
+    print("       menu restart-service NAME")
+    print("       menu bulk-create PREFIX COUNT [DAYS] [QUOTA_GB] [CONN]")
+    print("       menu edit-user USER [--password P] [--days N] [--quota GB] [--conn N]")
+    print("       menu client-config USER [PASSWORD]")
+    print("       menu banner [set STYLE [TEXT...]]")
+    print("       menu ui-mode [submenu|single]")
+    print("       menu cf-setup DOMAIN [IP] [--dry-run]  (token via CF_API_TOKEN env)")
+
+def main(argv):
+    if os.geteuid() != 0:
+        print("Run as root (sudo -i first).")
+        return 1
+    if not argv:
+        menu.main_menu()
+        return 0
+    cmd, args = argv[0], argv[1:]
+    if cmd == "--cron-check":
+        checker.cron_check(verbose=True)
+    elif cmd == "add-user" and len(args) >= 2:
+        days = int(args[2]) if len(args) > 2 else 30
+        quota_gb = float(args[3]) if len(args) > 3 else 0
+        conn = int(args[4]) if len(args) > 4 else 1
+        ok, msg = users.create_user(args[0], args[1], days=days, quota_gb=quota_gb, conn_limit=conn)
+        print(msg); return 0 if ok else 1
+    elif cmd == "add-trial" and len(args) >= 3:
+        ok, msg = users.create_user(args[0], args[1], trial_hours=int(args[2]))
+        print(msg); return 0 if ok else 1
+    elif cmd == "list-users":
+        menu.user_table()
+    elif cmd == "del-user" and args:
+        print(users.delete_user(args[0])[1])
+    elif cmd == "lock-user" and args:
+        print(users.lock_user(args[0], True)[1])
+    elif cmd == "unlock-user" and args:
+        print(users.lock_user(args[0], False)[1])
+    elif cmd == "renew-user" and len(args) >= 2:
+        print(users.renew_user(args[0], int(args[1]))[1])
+    elif cmd == "proto-status":
+        for r in protocols.status():
+            print("%-12s %-38s %-16s %s%s" % (
+                r["name"], r["label"], r["ports"],
+                "Active" if r["active"] else "Inactive",
+                " (placeholder)" if r["placeholder"] else ""))
+    elif cmd in ("proto-install", "proto-uninstall", "proto-info") and args:
+        try:
+            fn = {"proto-install": protocols.install,
+                  "proto-uninstall": protocols.uninstall,
+                  "proto-info": protocols.info}[cmd]
+            print(fn(args[0]))
+        except Exception as e:
+            print("ERROR: %s" % e); return 1
+
+    elif cmd == "traffic":
+        print(tools.ensure_vnstat())
+        print(tools.traffic_report())
+    elif cmd == "traffic-live":
+        print(tools.live_bandwidth(samples=int(args[0]) if args else 3))
+    elif cmd == "speedtest":
+        print(tools.speedtest())
+    elif cmd == "online":
+        print(tools.online_report())
+    elif cmd == "kick" and args:
+        print(tools.kick_user(args[0]))
+    elif cmd == "sysinfo":
+        print(tools.sysinfo())
+    elif cmd == "services":
+        print(tools.services_report())
+    elif cmd == "anti-torrent" and args:
+        if args[0] == "status":
+            print(tools.anti_torrent_status())
+        elif args[0] == "apply-if-enabled":
+            if tools.load_config()["anti_torrent"]:
+                tools._anti_torrent_apply()
+                print("anti-torrent rules applied")
+            else:
+                print("anti-torrent disabled, nothing applied")
+        else:
+            print(tools.anti_torrent_set(args[0] == "on"))
+    elif cmd == "auto-backup" and args:
+        if args[0] == "status":
+            print(tools.auto_backup_status())
+        else:
+            when = args[1] if len(args) > 1 else None
+            keep = int(args[2]) if len(args) > 2 else None
+            print(tools.auto_backup_set(args[0] == "on", when, keep))
+    elif cmd == "auto-backup-run":
+        print(tools.auto_backup_run())
+    elif cmd == "auto-reboot" and args:
+        if args[0] == "status":
+            print(tools.auto_reboot_status())
+        else:
+            when = args[1] if len(args) > 1 else None
+            print(tools.auto_reboot_set(args[0] == "on", when))
+    elif cmd == "theme" and args:
+        if args[0] == "list":
+            cur = tools.load_config()["theme"]
+            for name in tools.THEMES:
+                print(name + (" (current)" if name == cur else ""))
+        elif args[0] == "set" and len(args) > 1:
+            if args[1] not in tools.THEMES:
+                print("unknown theme: " + args[1]); return 1
+            tools.set_config("theme", args[1])
+            print("Theme set: " + args[1])
+    elif cmd == "logs":
+        print(tools.logs_report(args[0] if args else "manager"))
+    elif cmd == "domain":
+        if args and args[0] == "set" and len(args) > 1:
+            print(tools.set_domain(args[1]))
+        else:
+            print(tools.load_config()["domain"])
+    elif cmd == "restart-service" and args:
+        try:
+            print(tools.restart_service(args[0]))
+        except Exception as e:
+            print("ERROR: %s" % e); return 1
+    elif cmd == "bulk-create" and len(args) >= 2:
+        days = int(args[2]) if len(args) > 2 else 30
+        quota_gb = float(args[3]) if len(args) > 3 else 0
+        conn = int(args[4]) if len(args) > 4 else 1
+        created, path, msg = phase4.bulk_create(args[0], int(args[1]), days, quota_gb, conn)
+        for username, pw in created:
+            print("%s %s" % (username, pw))
+        print(msg); return 0 if created else 1
+    elif cmd == "edit-user" and args:
+        kw = {}
+        rest = args[1:]
+        while rest:
+            flag = rest.pop(0)
+            if flag == "--password" and rest: kw["password"] = rest.pop(0)
+            elif flag == "--days" and rest: kw["days"] = int(rest.pop(0))
+            elif flag == "--quota" and rest: kw["quota_gb"] = float(rest.pop(0))
+            elif flag == "--conn" and rest: kw["conn_limit"] = int(rest.pop(0))
+            else:
+                print("unknown flag: " + flag); return 2
+        ok, msg = phase4.edit_user(args[0], **kw)
+        print(msg); return 0 if ok else 1
+    elif cmd == "client-config" and args:
+        text, path = phase4.client_config(args[0], args[1] if len(args) > 1 else None)
+        if text is None:
+            print(path); return 1
+        print(text)
+        if path:
+            print("Saved to " + path)
+    elif cmd == "banner":
+        if args and args[0] == "set" and len(args) > 1:
+            print(phase4.set_banner(args[1], " ".join(args[2:]) if len(args) > 2 else None))
+        else:
+            print(phase4.banner_status())
+    elif cmd == "ui-mode":
+        if args and args[0] in ("submenu", "single"):
+            tools.set_config("ui_mode", args[0])
+            print("UI mode: " + args[0])
+        else:
+            print(tools.load_config().get("ui_mode", "submenu"))
+    elif cmd == "cf-setup" and args:
+        dry = "--dry-run" in args
+        pos = [a for a in args if a != "--dry-run"]
+        token = os.environ.get("CF_API_TOKEN", "")
+        if not dry and not token:
+            print("Set CF_API_TOKEN env (never stored in shell history files by us)"); return 2
+        try:
+            print(phase4.cf_setup_full(token, pos[0],
+                                       pos[1] if len(pos) > 1 else None,
+                                       dry_run=dry))
+        except Exception as e:
+            print("ERROR: %s" % e); return 1
+    elif cmd in ("-h", "--help", "help"):
+        usage()
+    else:
+        usage(); return 2
+    return 0
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
