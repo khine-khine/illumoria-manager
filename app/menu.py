@@ -1,16 +1,16 @@
-import getpass, os, re, shutil, subprocess, sys, time
+import getpass, os, re, shutil, subprocess, sys, time, unicodedata
 from . import backup, db, phase4, protocols, quota, system, tools, users
 
-VERSION = "v0.5.0-404ui"
+VERSION = "v0.6.0-404ui"
 # old color name -> theme role
 _ROLE = {"purple": "banner", "cyan": "title", "yellow": "accent",
-         "green": "menu", "orange": "accent", "red": "error",
-         "blue": "line", "dim": "dim"}
+         "green": "menu", "red": "error", "blue": "line", "dim": "dim"}
+_FIXED = {"orange": "38;5;208", "grey": "37", "white": "37"}
 
 def c(color, text):
     theme = tools.THEMES.get(tools.load_config().get("theme", "purple"),
                              tools.THEMES["purple"])
-    code = theme.get(_ROLE.get(color, "menu"), "32")
+    code = _FIXED.get(color) or theme.get(_ROLE.get(color, "menu"), "32")
     return "\033[%sm%s\033[0m" % (code, text)
 
 BANNER = r"""
@@ -24,7 +24,8 @@ BANNER = r"""
 _ANSI = re.compile(r"\033\[[0-9;]*m")
 
 def _vis(text):
-    return len(_ANSI.sub("", text))
+    return sum(2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
+               for ch in _ANSI.sub("", text))
 
 def _pad(text, width):
     return text + " " * max(0, width - _vis(text))
@@ -35,21 +36,32 @@ def term_width():
     except Exception:
         return 80
 
+def _center(text, width):
+    return " " * max(0, (width - _vis(text)) // 2) + text
+
 def header():
     if sys.stdout.isatty():
         print("\033[2J\033[H", end="")
     width = min(term_width(), 78)
     print(c("purple", "-" * width))
-    print(c("purple", BANNER.strip("\n")))
-    print(c("cyan", "        PREMIUM SSH & VPN SERVICES"))
-    print(c("yellow", "        Illumoria Manager"))
+    for line in BANNER.strip("\n").split("\n"):
+        print(c("purple", _center(line.rstrip(), width)))
+    print(c("cyan", _center("PREMIUM SSH & VPN SERVICES", width)))
+    print(c("yellow", _center("Developed by: Illumoria \U0001F1F2\U0001F1F2", width)))
     print(c("purple", "-" * width))
     print(c("orange", "Version") + "        : " + c("green", VERSION + " (Own Build)"))
     print(c("blue", "-" * width))
     managed = len(db.list_users())
-    print("OS        %-28s | Uptime: %s" % (system.os_name(), system.uptime_str()))
-    print("Memory    %-28s | Online Sessions: %d" % ("%.2f%% Used" % system.mem_percent(), system.online_sessions()))
-    print("Users     %-28s | Sys Load (1m): %.2f" % ("%d Managed Accounts" % managed, system.load_avg()))
+    rows = [
+        ("OS", system.os_name(), "Uptime", system.uptime_str()),
+        ("Memory", "%.2f%% Used" % system.mem_percent(),
+         "Online Sessions", str(system.online_sessions())),
+        ("Users", "%d Managed Accounts" % managed,
+         "Sys Load (1m)", "%.2f" % system.load_avg()),
+    ]
+    for label, value, rlabel, rvalue in rows:
+        left = _pad("%-10s%s" % (label, c("green", value)), 40)
+        print(left + "| %s: %s" % (rlabel, c("green", rvalue)))
     print(c("blue", "-" * width))
 
 def prompt(text="Select an option: "):
@@ -75,7 +87,7 @@ def ask(label, default=""):
 def section(title, color="purple"):
     width = min(term_width(), 78)
     label = "[ %s ]" % title
-    side = max(3, (width - len(label)) // 2)
+    side = max(3, (width - _vis(label)) // 2)
     print(c(color, "=" * side + label + "=" * side))
 
 def item(num, label, color="green"):
@@ -427,49 +439,109 @@ def traffic_flow():
     return tools.ensure_vnstat() + "\n" + tools.traffic_report()
 
 def _protocol_action(name, verb):
+    row = next((r for r in protocols.status() if r["name"] == name), None)
     print(protocols.info(name))
     try:
         if verb == "install":
+            if row and row["active"]:
+                print(c("green", "\u2705 Already Active (no reinstall needed)"))
+                return
             print(c("yellow", "Installing... (may take a few minutes)"))
-            print(c("green", "✅ " + protocols.install(name)))
+            print(c("green", "\u2705 " + protocols.install(name)))
         else:
-            print(c("green", "✅ " + protocols.uninstall(name)))
+            if ask("Uninstall %s? (y/n, blank to cancel)" % name, "") \
+                    .lower() not in ("y", "yes"):
+                print("Cancelled."); return
+            print(c("green", "\u2705 " + protocols.uninstall(name)))
     except Exception as e:
-        print(c("red", "❌ %s" % e))
+        print(c("red", "\u274c %s" % e))
+
+def _nginx_manage():
+    """404 has no Nginx uninstall number; manage flow holds it."""
+    print(protocols.info("nginx"))
+    print(item(1, "Reinstall Nginx Proxy (8880)"))
+    print(item(2, "\U0001F5D1\uFE0F Uninstall Nginx Proxy"))
+    print(item(0, "\u21A9\uFE0F  Return"))
+    choice = prompt()
+    if choice == "1":
+        try:
+            print(c("yellow", "Installing... (may take a few minutes)"))
+            print(c("green", "\u2705 " + protocols.install("nginx")))
+        except Exception as e:
+            print(c("red", "\u274c %s" % e))
+    elif choice == "2":
+        _protocol_action("nginx", "uninstall")
+    else:
+        print("Cancelled.")
+
+# (number, emoji, label, protocol name, verb) in exact 404 screen order
+_PROTOCOL_ROWS = [
+    (1, "\U0001F680", "Install badvpn (UDP 7300)", "badvpn", "install"),
+    (2, "\U0001F5D1\uFE0F", "Uninstall badvpn", "badvpn", "uninstall"),
+    (3, "\U0001F680", "Install udp-custom", "udp-custom", "install"),
+    (4, "\U0001F5D1\uFE0F", "Uninstall udp-custom", "udp-custom", "uninstall"),
+    (5, "\U0001F512", "Install SSL Tunnel (Port 444)", "ssl-tunnel", "install"),
+    (6, "\U0001F5D1\uFE0F", "Uninstall SSL Tunnel", "ssl-tunnel", "uninstall"),
+    (7, "\U0001F4E1", "Install/View DNSTT (Port 53)", "dnstt", "install"),
+    (8, "\U0001F5D1\uFE0F", "Uninstall DNSTT", "dnstt", "uninstall"),
+    (9, "\U0001F985", "Install Websockets Proxy", "ws-proxy", "install"),
+    (10, "\U0001F5D1\uFE0F", "Uninstall Websockets Proxy", "ws-proxy", "uninstall"),
+    (11, "\U0001F310", "Install/Manage Nginx Proxy (8880)", "nginx", "manage"),
+    (14, "\U0001F6E1\uFE0F", "Install HCR (TLS 8445)", "hcr", "install"),
+    (15, "\U0001F5D1\uFE0F", "Uninstall HCR", "hcr", "uninstall"),
+    (16, "\U0001F6E1\uFE0F", "Install ZiVPN (UDP 5667)", "zivpn", "install"),
+    (17, "\U0001F5D1\uFE0F", "Uninstall ZiVPN", "zivpn", "uninstall"),
+    (18, "\U0001F6E1\uFE0F", "Install Psiphon OSSH 8444", "psiphon", "install"),
+    (19, "\U0001F5D1\uFE0F", "Uninstall Psiphon", "psiphon", "uninstall"),
+    (20, "\U0001F510", "Install OpenVPN UDP 1194 + TCP 7505", "openvpn", "install"),
+    (21, "\U0001F5D1\uFE0F", "Uninstall OpenVPN", "openvpn", "uninstall"),
+    (22, "\U0001F680", "Install DT Proxy 8080", "dt-proxy", "install"),
+    (23, "\U0001F5D1\uFE0F", "Uninstall DT Proxy", "dt-proxy", "uninstall"),
+]
 
 def protocol_menu():
-    """404-style: install/uninstall numbered pairs."""
+    """404-style single column, header repeated, status right-aligned."""
+    by_num = {r[0]: r for r in _PROTOCOL_ROWS}
     while True:
+        header()
         print()
-        section("🌐 PROTOCOL & PANEL MANAGEMENT")
-        rows = protocols.status()
-        short = {"badvpn": "BadVPN 7300", "udp-custom": "UDP Custom 36712",
-                 "ssl-tunnel": "SSL Tunnel 444", "dnstt": "DNSTT SlowDNS 53",
-                 "ws-proxy": "Websockets Proxy", "nginx": "Nginx Proxy 8880",
-                 "zivpn": "ZiVPN-equivalent 5667", "hcr": "HCR-equivalent 8445",
-                 "psiphon": "Psiphon OSSH 8444", "openvpn": "OpenVPN 1194/7505",
-                 "x-ui": "X-UI Panel", "dt-proxy": "DT Proxy 8080"}
-        pairs = []
-        for i, r in enumerate(rows):
-            state = "(Active)" if r["active"] else "(Inactive)"
-            name = short.get(r["name"], r["label"].split(" (")[0])
-            pairs.append(((2 * i + 1, "Install %s %s" % (name, state)),
-                          (2 * i + 2, "Uninstall %s" % name)))
-        two_col(pairs)
-        print(item(0, "↩️  Return to Main Menu"))
+        section("\U0001F50C PROTOCOL & PANEL MANAGEMENT")
+        status = {r["name"]: r["active"] for r in protocols.status()}
+        width = min(term_width(), 78)
+        print(c("orange", "  --- TUNNELLING PROTOCOLS---"))
+        for num, emoji, label, name, verb in _PROTOCOL_ROWS:
+            line = " " + c("cyan", "[%2d ]" % num) + " " + emoji + " " + c("green", label)
+            if verb in ("install", "manage"):
+                state = "(Active)" if status.get(name) else "(Inactive)"
+                line = _pad(line, width - len(state)) + c("grey", state)
+            print(line)
+        print(c("orange", "  --- \U0001F4BB MANAGEMENT PANELS ---"))
+        xui_state = "(Active)" if status.get("x-ui") else "(Not Installed)"
+        line = " " + c("cyan", "[12 ]") + " \U0001F4BB " + c("green", "Install X-UI Panel")
+        print(_pad(line, width - len(xui_state)) + c("grey", xui_state))
+        print(" " + c("cyan", "[13 ]") + " \U0001F5D1\uFE0F " + c("green", "Uninstall X-UI Panel"))
+        print(c("purple", "~" * width))
+        print(item(0, "\u21A9\uFE0F  Return to Main Menu"))
         choice = prompt()
         if choice == "0":
             return
-        if choice.isdigit() and 1 <= int(choice) <= 2 * len(rows):
-            n = int(choice)
-            row = rows[(n - 1) // 2]
-            _protocol_action(row["name"], "install" if n % 2 == 1 else "uninstall")
+        if choice == "12":
+            _protocol_action("x-ui", "install"); pause()
+        elif choice == "13":
+            _protocol_action("x-ui", "uninstall"); pause()
+        elif choice.isdigit() and int(choice) in by_num:
+            _num, _emoji, _label, name, verb = by_num[int(choice)]
+            if verb == "manage":
+                _nginx_manage()
+            else:
+                _protocol_action(name, verb)
             pause()
         else:
             print(c("red", "Invalid option"))
 
 def dt_proxy_menu():
     while True:
+        header()
         print()
         section("🌐 DT PROXY MANAGER")
         row = next(r for r in protocols.status() if r["name"] == "dt-proxy")
@@ -493,6 +565,7 @@ def dt_proxy_menu():
 def user_menu():
     """Old submenu mode (kept as ui_mode=submenu option)."""
     while True:
+        header()
         print()
         section("👤 USER MANAGEMENT")
         for num, label in [(1, "Create Account"), (2, "Create Trial Account"),
@@ -527,6 +600,7 @@ def user_menu():
 
 def backup_menu():
     while True:
+        header()
         print()
         section("💾 BACKUP & RESTORE")
         print(" " + tools.auto_backup_status())
@@ -572,6 +646,7 @@ def system_menu():
     """More Tools: extras not on the 404 main screen."""
     while True:
         cfg = tools.load_config()
+        header()
         print()
         section("🖥️  MORE TOOLS")
         print(item(1, "📊 Traffic Monitor (vnstat + top users)"))
@@ -702,6 +777,20 @@ def _main_actions():
         "24": system_menu,
     }
 
+_FLOW_TITLES = {
+    "1": "👤 CREATE NEW USER", "2": "👤 DELETE USER",
+    "3": "👤 RENEW USER ACCOUNT", "4": "👤 LOCK USER ACCOUNT",
+    "5": "👤 UNLOCK USER ACCOUNT", "6": "👤 EDIT USER DETAILS",
+    "7": "👤 LIST MANAGED USERS", "8": "👤 GENERATE CLIENT CONFIG",
+    "9": "👤 CREATE TRIAL ACCOUNT", "10": "👤 VIEW USER BANDWIDTH",
+    "11": "👤 BULK CREATE USERS", "14": "🌐 TRAFFIC MONITOR",
+    "15": "🌐 BLOCK TORRENT (ANTI-P2P)", "16": "⚙️  CLOUDFLARE DOMAIN",
+    "17": "⚙️  SSH BANNER CONFIG", "18": "⚙️  AUTO-REBOOT TASK",
+    "19": "⚙️  BACKUP USER DATA", "20": "⚙️  RESTORE USER DATA",
+    "21": "⚙️  CLEANUP EXPIRED USERS", "22": "⚙️  UPDATE SCRIPT",
+    "23": "⚙️  AUTO EXECUTION",
+}
+
 def _single_screen_menu():
     """404-style main screen: every category numbered on one screen."""
     actions = _main_actions()
@@ -751,8 +840,12 @@ def _single_screen_menu():
                 return
             pause()
         elif choice in actions:
+            if choice not in ("12", "13", "24"):
+                print()
+                section(_FLOW_TITLES.get(choice, "ILLUMORIA MANAGER"))
             actions[choice]()
-            pause()
+            if choice not in ("12", "13", "24"):
+                pause()
         else:
             print(c("red", "Invalid option"))
 
