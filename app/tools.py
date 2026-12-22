@@ -11,7 +11,7 @@ DEFAULTS = {
     "anti_torrent": False,
     "auto_backup": {"enabled": False, "time": "03:00", "keep": 7},
     "auto_reboot": {"enabled": False, "time": "04:00"},
-    "ui_mode": "submenu",
+    "ui_mode": "single",
     "banner_style": "classic",
     "banner_text": "",
 }

@@ -1,4 +1,4 @@
-# Illumoria Manager (Phase 1 + 2 + 3 + 4) — v0.4.0-phase4
+# Illumoria Manager (Phase 1 + 2 + 3 + 4 + 404-UI) — v0.5.0-404ui
 
 ကိုယ်ပိုင် SSH tunneling server manager — terminal menu (`menu`) နဲ့ SSH account တွေနဲ့ protocol တွေ စီမံတယ်။ License key / IP စစ်တာ လုံးဝမပါဘူး။ Third-party autoscript installer မသုံးဘူး — apt package, official source build (badvpn, dnstt, psiphon), official 3x-ui release, ကိုယ်ပိုင် Python server (WS proxy, UDP relay) ပဲ သုံးတယ်။
 
@@ -126,7 +126,7 @@ menu restart-service NAME
 - **Trial options** — 1h/3h/6h/12h/1d/3d/custom (1-720 နာရီ)
 - **Banner Options** — classic/minimal/boxed style + custom text line၊ config မှာ သိမ်း၊ login banner မှာ ပြတယ်။ CLI: `menu banner set STYLE [TEXT]`
 - **DT Proxy-equivalent** — 8080/tcp payload proxy (အပေါ် table ကြည့်)
-- **Single-screen UI mode** — 404 လို main screen တစ်ခုထဲ အကုန်မြင်ရ၊ System Tools → UI Mode မှာ submenu/single ပြောင်း။ CLI: `menu ui-mode single`
+- **404-style main screen (default UI)** — Channel404 ပုံစံအတိုင်း main screen တစ်ခုထဲ အကုန်မြင်ရ၊ numbering တူ: User Management 1-11 (Create/Delete/Renew/Lock/Unlock/Edit/List/Config/Trial/Bandwidth/Bulk), VPN & Protocols 12-15 (Protocol Manager install/uninstall အတွဲလိုက်၊ DT Proxy Manager၊ Traffic Monitor၊ Block Torrent), System Settings 16-24 (CloudFlare Domain၊ Banner၊ Auto-Reboot၊ Backup/Restore၊ Cleanup Expired၊ Update Script၊ Auto Execution checker cron ON/OFF၊ More Tools), Danger Zone 99 Uninstall / 0 Exit။ အရောင် purple/cyan/green၊ column နှစ်ခု (terminal ကျဉ်းရင် တစ်ခု)။ More Tools (24) ထဲမှာ themes/speedtest/online-kick/logs/domain/auto-backup အကုန်ပါတယ်။ အရင် submenu ပုံစံ လိုချင်ရင် More Tools → UI Mode → submenu၊ CLI: `menu ui-mode submenu`
 - **AlmaLinux/dnf support** — installer + protocol installer တွေ apt/dnf နှစ်မျိုးလုံး၊ package name mapping (stunnel4→stunnel, golang-go→golang စသည်)၊ nginx RHEL conf.d layout
 - **Cloudflare Domain Auto-Setup** — System Tools → Cloudflare Domain: API token (root-only `/etc/illumoria-manager/cloudflare-token` 600 သိမ်း၊ log မထုတ်) + domain ထည့်ရင် A record (DNS-only) + SlowDNS NS record ဆောက်/ပြင် (idempotent)၊ domain set + Let's Encrypt cert ထုတ်။ CLI: `CF_API_TOKEN=... menu cf-setup DOMAIN [IP] [--dry-run]`
 

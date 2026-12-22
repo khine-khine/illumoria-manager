@@ -1,7 +1,7 @@
-import getpass, os, subprocess, time
+import getpass, os, re, shutil, subprocess, sys, time
 from . import backup, db, phase4, protocols, quota, system, tools, users
 
-VERSION = "v0.4.0-phase4"
+VERSION = "v0.5.0-404ui"
 # old color name -> theme role
 _ROLE = {"purple": "banner", "cyan": "title", "yellow": "accent",
          "green": "menu", "orange": "accent", "red": "error",
@@ -21,17 +21,36 @@ BANNER = r"""
  |___|_____|_____\___/|_|  |_|\___/|_| \_\___/_/   \_\
 """
 
+_ANSI = re.compile(r"\033\[[0-9;]*m")
+
+def _vis(text):
+    return len(_ANSI.sub("", text))
+
+def _pad(text, width):
+    return text + " " * max(0, width - _vis(text))
+
+def term_width():
+    try:
+        return shutil.get_terminal_size().columns
+    except Exception:
+        return 80
+
 def header():
-    print(c("purple", BANNER))
+    if sys.stdout.isatty():
+        print("\033[2J\033[H", end="")
+    width = min(term_width(), 78)
+    print(c("purple", "-" * width))
+    print(c("purple", BANNER.strip("\n")))
     print(c("cyan", "        PREMIUM SSH & VPN SERVICES"))
     print(c("yellow", "        Illumoria Manager"))
-    print(c("green", "        Version: " + VERSION))
-    print(c("blue", "-" * 64))
+    print(c("purple", "-" * width))
+    print(c("orange", "Version") + "        : " + c("green", VERSION + " (Own Build)"))
+    print(c("blue", "-" * width))
     managed = len(db.list_users())
     print("OS        %-28s | Uptime: %s" % (system.os_name(), system.uptime_str()))
     print("Memory    %-28s | Online Sessions: %d" % ("%.2f%% Used" % system.mem_percent(), system.online_sessions()))
     print("Users     %-28s | Sys Load (1m): %.2f" % ("%d Managed Accounts" % managed, system.load_avg()))
-    print(c("blue", "-" * 64))
+    print(c("blue", "-" * width))
 
 def prompt(text="Select an option: "):
     try:
@@ -52,6 +71,33 @@ def ask(label, default=""):
     except (EOFError, KeyboardInterrupt):
         return default
     return v if v else default
+
+def section(title, color="purple"):
+    width = min(term_width(), 78)
+    label = "[ %s ]" % title
+    side = max(3, (width - len(label)) // 2)
+    print(c(color, "=" * side + label + "=" * side))
+
+def item(num, label, color="green"):
+    return " " + c("cyan", "[%2d ]" % num) + " " + c(color, label)
+
+def two_col(pairs):
+    """pairs: list of (left(num,label), right(num,label)|None).
+    Two columns on wide terminals, single column (numeric order) if narrow."""
+    if term_width() < 70:
+        flat = []
+        for left, right in pairs:
+            flat.append(left)
+            if right:
+                flat.append(right)
+        for num, label in sorted(flat):
+            print(item(num, label))
+        return
+    for left, right in pairs:
+        line = _pad(item(left[0], left[1]), 39)
+        if right:
+            line += item(right[0], right[1])
+        print(line)
 
 def user_table():
     rows = db.list_users()
@@ -77,38 +123,386 @@ def pick_users(rows, action):
         return []
     return [rows[i] for i in users.parse_selection(sel, len(rows))]
 
+def pick_one(action):
+    rows = user_table()
+    if not rows:
+        return None
+    sel = prompt("Select account number for %s (0 cancel): " % action)
+    if sel.isdigit() and 1 <= int(sel) <= len(rows):
+        return rows[int(sel) - 1]
+    return None
+
 def create_flow(trial=False):
-    username = ask("Username")
-    password = getpass.getpass("Password: ")
-    if trial:
-        print("Trial: 1h / 3h / 6h / 12h / 1d(24) / 3d(72) / custom hours")
-        hours = int(ask("Hours", "1") or 1)
-        if not (1 <= hours <= 720):
-            print(c("red", "Invalid trial hours (1-720)")); return
-        ok, msg = users.create_user(username, password, quota_gb=0, conn_limit=1, trial_hours=hours)
-    else:
+    username = ask("Username (blank to cancel)")
+    if not username:
+        print("Cancelled."); return
+    try:
+        password = getpass.getpass("Password: ")
+    except (EOFError, KeyboardInterrupt):
+        print("Cancelled."); return
+    if not password:
+        print("Cancelled."); return
+    try:
+        if trial:
+            print("Trial: 1h / 3h / 6h / 12h / 1d(24) / 3d(72) / custom hours")
+            hours = int(ask("Hours", "1") or 1)
+            if not (1 <= hours <= 720):
+                print(c("red", "Invalid trial hours (1-720)")); return
+            ok, msg = users.create_user(username, password, quota_gb=0, conn_limit=1, trial_hours=hours)
+        else:
+            days = int(ask("Days", "30") or 30)
+            quota_gb = float(ask("Quota GB (0=unlimited)", "0") or 0)
+            conn = int(ask("Connection limit", "1") or 1)
+            ok, msg = users.create_user(username, password, days=days, quota_gb=quota_gb, conn_limit=conn)
+    except ValueError:
+        print(c("red", "Invalid number.")); return
+    print(c("green" if ok else "red", ("✅ " if ok else "❌ ") + msg))
+
+def bulk_flow():
+    prefix = ask("Username prefix (e.g. vip, blank to cancel)")
+    if not prefix:
+        print("Cancelled."); return
+    try:
+        count = int(ask("How many accounts", "10") or 10)
         days = int(ask("Days", "30") or 30)
         quota_gb = float(ask("Quota GB (0=unlimited)", "0") or 0)
         conn = int(ask("Connection limit", "1") or 1)
-        ok, msg = users.create_user(username, password, days=days, quota_gb=quota_gb, conn_limit=conn)
-    print(c("green" if ok else "red", ("✅ " if ok else "❌ ") + msg))
+    except ValueError:
+        print(c("red", "Invalid number.")); return
+    created, path, msg = phase4.bulk_create(prefix, count, days, quota_gb, conn)
+    for username, pw in created:
+        print("  %s  %s" % (username, pw))
+    print(c("green" if created else "red", msg))
 
-def user_menu():
+def batch_user_flow(action):
+    rows = user_table()
+    if not rows:
+        return
+    picked = pick_users(rows, action)
+    if not picked:
+        print("Cancelled."); return
+    days = None
+    if action == "renew":
+        try:
+            days = int(ask("Add days", "30") or 30)
+        except ValueError:
+            print(c("red", "Invalid number.")); return
+    for u in picked:
+        if action == "delete":
+            print(users.delete_user(u["username"])[1])
+        elif action == "lock":
+            print(users.lock_user(u["username"], True)[1])
+        elif action == "unlock":
+            print(users.lock_user(u["username"], False)[1])
+        else:
+            print(users.renew_user(u["username"], days)[1])
+
+def edit_flow():
+    u = pick_one("edit")
+    if not u:
+        print("Cancelled."); return
+    print("Leave blank to keep current value.")
+    pw = ask("New password", "")
+    days = ask("Remaining days", "")
+    quota_gb = ask("Quota GB (0=unlimited)", "")
+    conn = ask("Connection limit", "")
+    try:
+        ok, msg = phase4.edit_user(
+            u["username"], password=pw or None,
+            days=int(days) if days else None,
+            quota_gb=float(quota_gb) if quota_gb else None,
+            conn_limit=int(conn) if conn else None)
+    except ValueError:
+        print(c("red", "Invalid number.")); return
+    print(c("green" if ok else "red", msg))
+
+def config_flow():
+    u = pick_one("client config")
+    if not u:
+        print("Cancelled."); return
+    pw = ask("Password to include (blank = not stored)", "")
+    text, path = phase4.client_config(u["username"], pw or None)
+    print(text)
+    if path:
+        print(c("green", "Saved to " + path))
+
+def list_flow():
+    for u in db.list_users():
+        quota.sync_usage(u)
+    user_table()
+
+def bandwidth_flow():
+    rows = db.list_users()
+    if not rows:
+        print(c("yellow", "No managed accounts yet.")); return
+    print("%-4s %-18s %-14s %-14s %-8s %s" % ("No", "Username", "Used", "Quota", "Used%", "Expiry"))
+    for i, u in enumerate(rows, 1):
+        quota.sync_usage(u)
+        u = db.get_user(u["username"]) or u
+        if u["quota_gb"]:
+            pct = "%.1f%%" % (100.0 * u["used_bytes"] / (u["quota_gb"] * 1024 ** 3))
+            quota_s = "%.1f GB" % u["quota_gb"]
+        else:
+            pct, quota_s = "-", "Unlimited"
+        print("%-4d %-18s %-14s %-14s %-8s %s" % (
+            i, u["username"], system.fmt_bytes(u["used_bytes"]), quota_s,
+            pct, system.fmt_expiry(u["expires_at"])))
+
+def banner_flow():
+    print(phase4.banner_status())
+    style = ask("Style classic/minimal/boxed (blank to cancel)", "")
+    if not style:
+        print("Cancelled."); return
+    text = ask("Custom banner text line", tools.load_config().get("banner_text", ""))
+    print(c("green", "✅ " + phase4.set_banner(style, text)))
+
+def cf_flow():
+    print("Creates A (DNS-only) + NS records via Cloudflare API,")
+    print("sets domain and issues Let's Encrypt cert.")
+    domain = ask("Domain/subdomain (blank to cancel)", "")
+    if not domain:
+        print("Cancelled."); return
+    ip = ask("Server IP (blank = auto-detect)", "")
+    try:
+        token = getpass.getpass("Cloudflare API token (hidden, stored root-only): ").strip()
+    except (EOFError, KeyboardInterrupt):
+        print("Cancelled."); return
+    if not token:
+        print("Cancelled."); return
+    try:
+        print(phase4.cf_setup_full(token, domain, ip or None))
+    except Exception as e:
+        print(c("red", "❌ %s" % e))
+
+def anti_torrent_flow():
+    cfg = tools.load_config()
+    print("Block Torrent (Anti-P2P): %s" % ("ON" if cfg["anti_torrent"] else "OFF"))
+    onoff = ask("Enable anti-torrent? (y/n, blank to cancel)", "")
+    if not onoff:
+        print("Cancelled."); return
+    _safe(lambda: tools.anti_torrent_set(onoff.lower().startswith("y")), do_pause=False)
+
+def auto_reboot_flow():
+    cfg = tools.load_config()
+    ar = cfg["auto_reboot"]
+    print("Auto-Reboot Task: %s" % (("ON " + ar["time"]) if ar["enabled"] else "OFF"))
+    onoff = ask("Enable auto reboot? (y/n, blank to cancel)", "")
+    if not onoff:
+        print("Cancelled."); return
+    when = ask("Daily time HH:MM", ar["time"])
+    _safe(lambda: tools.auto_reboot_set(onoff.lower().startswith("y"), when), do_pause=False)
+
+def backup_flow():
+    print(c("green", "✅ Backup: " + backup.create_backup()))
+
+def restore_flow():
+    items = backup.list_backups()
+    if not items:
+        print(c("yellow", "No backups yet.")); return
+    for i, b in enumerate(items, 1):
+        print(" [%d] %s (%s)" % (i, b, system.fmt_bytes(os.path.getsize(b))))
+    sel = prompt("Select backup (0 cancel): ")
+    if sel.isdigit() and 1 <= int(sel) <= len(items):
+        if ask("Type RESTORE to confirm") == "RESTORE":
+            backup.restore_backup(items[int(sel) - 1])
+            print(c("green", "✅ Restored"))
+        else:
+            print("Cancelled.")
+    else:
+        print("Cancelled.")
+
+def cleanup_expired_flow():
+    now = int(time.time())
+    expired = [u for u in db.list_users() if u["expires_at"] <= now]
+    if not expired:
+        print(c("green", "✅ No expired users.")); return
+    print(c("yellow", "Expired users (%d):" % len(expired)))
+    for u in expired:
+        print("  %-18s expired %s%s" % (u["username"],
+              system.fmt_expiry(u["expires_at"]), " (locked)" if u["locked"] else ""))
+    if ask("Type DELETE to delete all listed") != "DELETE":
+        print("Cancelled."); return
+    for u in expired:
+        print(users.delete_user(u["username"])[1])
+
+def update_flow():
+    candidates = [os.environ.get("ILLUMORIA_SRC", ""), "/opt/illumoria-manager",
+                  "/root/illumoria-manager", os.path.expanduser("~/illumoria-manager")]
+    repo = next((d for d in candidates if d and os.path.isdir(os.path.join(d, ".git"))), None)
+    if not repo:
+        print(c("yellow", "No git checkout found on this server."))
+        print("Update manually:")
+        print("  git clone https://github.com/khine-khine/illumoria-manager.git")
+        print("  cd illumoria-manager && bash install.sh")
+        print("(install.sh keeps DB/users/protocols; sshd restarts briefly)")
+        return
+    print("Git checkout: " + repo)
+    if ask("Type YES to git pull + reinstall (sshd restarts briefly)") != "YES":
+        print("Cancelled."); return
+    r = subprocess.run(["git", "-C", repo, "pull", "--ff-only"],
+                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                       universal_newlines=True)
+    print(r.stdout)
+    if r.returncode != 0:
+        print(c("red", "❌ git pull failed")); return
+    r = subprocess.run(["bash", os.path.join(repo, "install.sh")],
+                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                       universal_newlines=True)
+    print(r.stdout[-2000:])
+    print(c("green" if r.returncode == 0 else "red",
+            "✅ Updated. Restart menu to load new version." if r.returncode == 0
+            else "❌ install.sh failed"))
+
+CRON_PATH = "/etc/cron.d/illumoria-manager"
+CRON_BODY = ("*/5 * * * * root /usr/local/bin/menu --cron-check >> /var/log/illumoria-manager.log 2>&1\n"
+             "@reboot root /usr/local/bin/menu --cron-check >> /var/log/illumoria-manager.log 2>&1\n")
+
+def auto_execution_status():
+    return os.path.exists(CRON_PATH)
+
+def auto_execution_flow():
+    on = auto_execution_status()
+    print("Auto Execution (checker cron: expiry/quota/conn-limit): %s"
+          % ("ON" if on else "OFF"))
+    onoff = ask("Enable auto execution? (y/n, blank to cancel)", "")
+    if not onoff:
+        print("Cancelled."); return
+    if onoff.lower().startswith("y"):
+        with open(CRON_PATH, "w") as f:
+            f.write(CRON_BODY)
+        os.chmod(CRON_PATH, 0o644)
+        print(c("green", "✅ Auto Execution ON (every 5 min + reboot)"))
+    else:
+        try:
+            os.remove(CRON_PATH)
+        except OSError:
+            pass
+        print(c("yellow", "⚠️ Auto Execution OFF — expiry/quota/conn-limit no longer enforced"))
+
+def uninstall_flow():
+    print(c("red", "⚠️ DANGER: uninstall Illumoria Manager"))
+    print("Removes: manager code, menu command, protocol services/units,")
+    print("checker cron, sshd drop-ins. Managed user accounts are KEPT")
+    print("(their login shell will stop working). DB/config in")
+    print("/etc/illumoria-manager are KEPT for reinstall.")
+    if ask("Type UNINSTALL to continue") != "UNINSTALL":
+        print("Cancelled."); return False
+    if ask("Are you sure? Type DELETE to uninstall") != "DELETE":
+        print("Cancelled."); return False
+    units = [r[5] for r in protocols.PROTOCOLS if r[5]] + [
+        "illumoria-openvpn-tcp", "illumoria-ws-proxy-wss", "illumoria-anti-torrent"]
+    for unit in sorted(set(units)):
+        subprocess.run(["systemctl", "disable", "--now", unit],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        for base in ("/etc/systemd/system/%s.service", "/lib/systemd/system/%s.service"):
+            try:
+                os.remove(base % unit)
+            except OSError:
+                pass
+    for path in (CRON_PATH, "/etc/cron.d/illumoria-auto-backup",
+                 "/etc/cron.d/illumoria-auto-reboot",
+                 "/etc/ssh/sshd_config.d/illumoria-manager.conf",
+                 "/etc/ssh/sshd_config.d/illumoria-ports.conf",
+                 "/usr/local/bin/menu", "/usr/local/bin/illumoria-shell"):
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+    shutil.rmtree("/opt/illumoria-manager", ignore_errors=True)
+    subprocess.run(["systemctl", "daemon-reload"],
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    print(c("green", "✅ Uninstalled. Managed users + /etc/illumoria-manager kept."))
+    print("Note: sshd still running with old config until next restart.")
+    return True
+
+def _safe(fn, do_pause=True):
+    try:
+        print(fn())
+    except Exception as e:
+        print(c("red", "❌ %s" % e))
+    if do_pause:
+        pause()
+
+def traffic_flow():
+    return tools.ensure_vnstat() + "\n" + tools.traffic_report()
+
+def _protocol_action(name, verb):
+    print(protocols.info(name))
+    try:
+        if verb == "install":
+            print(c("yellow", "Installing... (may take a few minutes)"))
+            print(c("green", "✅ " + protocols.install(name)))
+        else:
+            print(c("green", "✅ " + protocols.uninstall(name)))
+    except Exception as e:
+        print(c("red", "❌ %s" % e))
+
+def protocol_menu():
+    """404-style: install/uninstall numbered pairs."""
     while True:
         print()
-        print(c("purple", "==========[ 👤 USER MANAGEMENT ]=========="))
-        print(c("green", " [ 1 ] Create Account"))
-        print(c("green", " [ 2 ] Create Trial Account"))
-        print(c("green", " [ 3 ] List Accounts"))
-        print(c("green", " [ 4 ] Delete Account(s)"))
-        print(c("green", " [ 5 ] Lock Account(s)"))
-        print(c("green", " [ 6 ] Unlock Account(s)"))
-        print(c("green", " [ 7 ] Renew Account(s)"))
-        print(c("green", " [ 8 ] Bulk Create Accounts"))
-        print(c("green", " [ 9 ] Edit Account"))
-        print(c("green", " [10 ] Generate Client Config"))
-        print(c("green", " [11 ] Banner Options"))
-        print(c("green", " [ 0 ] ↩️  Return to Main Menu"))
+        section("🌐 PROTOCOL & PANEL MANAGEMENT")
+        rows = protocols.status()
+        short = {"badvpn": "BadVPN 7300", "udp-custom": "UDP Custom 36712",
+                 "ssl-tunnel": "SSL Tunnel 444", "dnstt": "DNSTT SlowDNS 53",
+                 "ws-proxy": "Websockets Proxy", "nginx": "Nginx Proxy 8880",
+                 "zivpn": "ZiVPN-equivalent 5667", "hcr": "HCR-equivalent 8445",
+                 "psiphon": "Psiphon OSSH 8444", "openvpn": "OpenVPN 1194/7505",
+                 "x-ui": "X-UI Panel", "dt-proxy": "DT Proxy 8080"}
+        pairs = []
+        for i, r in enumerate(rows):
+            state = "(Active)" if r["active"] else "(Inactive)"
+            name = short.get(r["name"], r["label"].split(" (")[0])
+            pairs.append(((2 * i + 1, "Install %s %s" % (name, state)),
+                          (2 * i + 2, "Uninstall %s" % name)))
+        two_col(pairs)
+        print(item(0, "↩️  Return to Main Menu"))
+        choice = prompt()
+        if choice == "0":
+            return
+        if choice.isdigit() and 1 <= int(choice) <= 2 * len(rows):
+            n = int(choice)
+            row = rows[(n - 1) // 2]
+            _protocol_action(row["name"], "install" if n % 2 == 1 else "uninstall")
+            pause()
+        else:
+            print(c("red", "Invalid option"))
+
+def dt_proxy_menu():
+    while True:
+        print()
+        section("🌐 DT PROXY MANAGER")
+        row = next(r for r in protocols.status() if r["name"] == "dt-proxy")
+        print("Status: %s  Port: %s" % ("Active" if row["active"] else "Inactive", row["ports"]))
+        print(item(1, "Install DT Proxy"))
+        print(item(2, "Uninstall DT Proxy"))
+        print(item(3, "DT Proxy Info"))
+        print(item(0, "↩️  Return to Main Menu"))
+        choice = prompt()
+        if choice == "0":
+            return
+        elif choice == "1":
+            _protocol_action("dt-proxy", "install"); pause()
+        elif choice == "2":
+            _protocol_action("dt-proxy", "uninstall"); pause()
+        elif choice == "3":
+            print(protocols.info("dt-proxy")); pause()
+        else:
+            print(c("red", "Invalid option"))
+
+def user_menu():
+    """Old submenu mode (kept as ui_mode=submenu option)."""
+    while True:
+        print()
+        section("👤 USER MANAGEMENT")
+        for num, label in [(1, "Create Account"), (2, "Create Trial Account"),
+                           (3, "List Accounts"), (4, "Delete Account(s)"),
+                           (5, "Lock Account(s)"), (6, "Unlock Account(s)"),
+                           (7, "Renew Account(s)"), (8, "Bulk Create Accounts"),
+                           (9, "Edit Account"), (10, "Generate Client Config"),
+                           (11, "Banner Options")]:
+            print(item(num, label))
+        print(item(0, "↩️  Return to Main Menu"))
         choice = prompt()
         if choice == "0":
             return
@@ -117,120 +511,35 @@ def user_menu():
         elif choice == "2":
             create_flow(trial=True); pause()
         elif choice == "3":
-            for u in db.list_users():
-                quota.sync_usage(u)
-            user_table(); pause()
+            list_flow(); pause()
         elif choice in ("4", "5", "6", "7"):
-            rows = user_table()
-            if not rows:
-                pause(); continue
-            action = {"4": "delete", "5": "lock", "6": "unlock", "7": "renew"}[choice]
-            picked = pick_users(rows, action)
-            if choice == "7" and picked:
-                days = int(ask("Add days", "30") or 30)
-            for u in picked:
-                if choice == "4":
-                    print(users.delete_user(u["username"])[1])
-                elif choice == "5":
-                    print(users.lock_user(u["username"], True)[1])
-                elif choice == "6":
-                    print(users.lock_user(u["username"], False)[1])
-                else:
-                    print(users.renew_user(u["username"], days)[1])
-            pause()
+            batch_user_flow({"4": "delete", "5": "lock", "6": "unlock", "7": "renew"}[choice]); pause()
         elif choice == "8":
-            prefix = ask("Username prefix (e.g. vip)")
-            count = int(ask("How many accounts", "10") or 10)
-            days = int(ask("Days", "30") or 30)
-            quota_gb = float(ask("Quota GB (0=unlimited)", "0") or 0)
-            conn = int(ask("Connection limit", "1") or 1)
-            created, path, msg = phase4.bulk_create(prefix, count, days, quota_gb, conn)
-            for username, pw in created:
-                print("  %s  %s" % (username, pw))
-            print(c("green" if created else "red", msg)); pause()
-        elif choice in ("9", "10"):
-            rows = user_table()
-            if not rows:
-                pause(); continue
-            sel = prompt("Select account number (0 cancel): ")
-            if not (sel.isdigit() and 1 <= int(sel) <= len(rows)):
-                pause(); continue
-            u = rows[int(sel) - 1]
-            if choice == "9":
-                print("Leave blank to keep current value.")
-                pw = ask("New password", "")
-                days = ask("Remaining days", "")
-                quota_gb = ask("Quota GB (0=unlimited)", "")
-                conn = ask("Connection limit", "")
-                ok, msg = phase4.edit_user(
-                    u["username"], password=pw or None,
-                    days=int(days) if days else None,
-                    quota_gb=float(quota_gb) if quota_gb else None,
-                    conn_limit=int(conn) if conn else None)
-                print(c("green" if ok else "red", msg))
-            else:
-                pw = ask("Password to include (blank = not stored)", "")
-                text, path = phase4.client_config(u["username"], pw or None)
-                print(text)
-                if path:
-                    print(c("green", "Saved to " + path))
-            pause()
+            bulk_flow(); pause()
+        elif choice == "9":
+            edit_flow(); pause()
+        elif choice == "10":
+            config_flow(); pause()
         elif choice == "11":
-            print(phase4.banner_status())
-            style = ask("Style classic/minimal/boxed", tools.load_config().get("banner_style", "classic"))
-            text = ask("Custom banner text line", tools.load_config().get("banner_text", ""))
-            print(c("green", "✅ " + phase4.set_banner(style, text))); pause()
+            banner_flow(); pause()
         else:
             print(c("red", "Invalid option"))
-
-def protocol_menu():
-    while True:
-        print()
-        print(c("purple", "==========[ 🔌 PROTOCOL & PANEL MANAGEMENT ]=========="))
-        print(c("orange", " --- TUNNELLING PROTOCOLS ---"))
-        rows = protocols.status()
-        for i, r in enumerate(rows, 1):
-            state = c("green", "(Active)") if r["active"] else c("dim", "(Inactive)")
-            verb = "Manage" if r["active"] else "Install"
-            print(c("green", " [%2d ] %s %s" % (i, verb, r["label"])).ljust(70) + state)
-        print(c("green", " [ 0 ] ↩️  Return to Main Menu"))
-        choice = prompt()
-        if choice == "0":
-            return
-        if not (choice.isdigit() and 1 <= int(choice) <= len(rows)):
-            print(c("red", "Invalid option")); continue
-        row = rows[int(choice) - 1]
-        print()
-        print(protocols.info(row["name"]))
-        print(c("green", " [ 1 ] Install / Reinstall"))
-        print(c("green", " [ 2 ] Uninstall"))
-        print(c("green", " [ 0 ] ↩️  Back"))
-        sub = prompt()
-        try:
-            if sub == "1":
-                print(c("yellow", "Installing %s ... (may take a few minutes)" % row["label"]))
-                print(c("green", "✅ " + protocols.install(row["name"])))
-            elif sub == "2":
-                print(c("green", "✅ " + protocols.uninstall(row["name"])))
-        except Exception as e:
-            print(c("red", "❌ %s" % e))
-        pause()
 
 def backup_menu():
     while True:
         print()
-        print(c("purple", "==========[ 💾 BACKUP & RESTORE ]=========="))
+        section("💾 BACKUP & RESTORE")
         print(" " + tools.auto_backup_status())
-        print(c("green", " [ 1 ] Create Backup"))
-        print(c("green", " [ 2 ] List Backups"))
-        print(c("green", " [ 3 ] Restore Backup"))
-        print(c("green", " [ 4 ] Auto Backup ON/OFF + Schedule"))
-        print(c("green", " [ 0 ] ↩️  Return to Main Menu"))
+        print(item(1, "Create Backup"))
+        print(item(2, "List Backups"))
+        print(item(3, "Restore Backup"))
+        print(item(4, "Auto Backup ON/OFF + Schedule"))
+        print(item(0, "↩️  Return to Main Menu"))
         choice = prompt()
         if choice == "0":
             return
         elif choice == "1":
-            print(c("green", "✅ Backup: " + backup.create_backup())); pause()
+            backup_flow(); pause()
         elif choice == "2":
             items = backup.list_backups()
             if not items:
@@ -239,64 +548,56 @@ def backup_menu():
                 print(" [%d] %s (%s)" % (i, b, system.fmt_bytes(os.path.getsize(b))))
             pause()
         elif choice == "3":
-            items = backup.list_backups()
-            for i, b in enumerate(items, 1):
-                print(" [%d] %s" % (i, b))
-            sel = prompt("Select backup (0 cancel): ")
-            if sel.isdigit() and 1 <= int(sel) <= len(items):
-                if ask("Type RESTORE to confirm") == "RESTORE":
-                    backup.restore_backup(items[int(sel) - 1])
-                    print(c("green", "✅ Restored"))
-            pause()
+            restore_flow(); pause()
         elif choice == "4":
-            ab = tools.load_config()["auto_backup"]
-            onoff = ask("Enable auto backup? (y/n)", "y" if ab["enabled"] else "n")
-            when = ask("Daily time HH:MM", ab["time"])
-            keep = ask("Keep last N backups", str(ab["keep"]))
-            try:
-                print(c("green", "✅ " + tools.auto_backup_set(
-                    onoff.lower().startswith("y"), when, int(keep))))
-            except Exception as e:
-                print(c("red", "❌ %s" % e))
-            pause()
+            auto_backup_flow(); pause()
+        else:
+            print(c("red", "Invalid option"))
 
-def _safe(fn):
+def auto_backup_flow():
+    ab = tools.load_config()["auto_backup"]
+    print(tools.auto_backup_status())
+    onoff = ask("Enable auto backup? (y/n, blank to cancel)", "")
+    if not onoff:
+        print("Cancelled."); return
+    when = ask("Daily time HH:MM", ab["time"])
+    keep = ask("Keep last N backups", str(ab["keep"]))
     try:
-        print(fn())
+        print(c("green", "✅ " + tools.auto_backup_set(
+            onoff.lower().startswith("y"), when, int(keep))))
     except Exception as e:
         print(c("red", "❌ %s" % e))
-    pause()
 
 def system_menu():
+    """More Tools: extras not on the 404 main screen."""
     while True:
         cfg = tools.load_config()
         print()
-        print(c("purple", "==========[ 🖥️  SYSTEM TOOLS ]=========="))
-        print(c("green", " [ 1 ] 📊 Traffic Monitor (vnstat + top users)"))
-        print(c("green", " [ 2 ] 📡 Live Bandwidth"))
-        print(c("green", " [ 3 ] 👥 Online Users / Kick"))
-        print(c("green", " [ 4 ] 🚫 Anti-Torrent: %s" % ("ON" if cfg["anti_torrent"] else "OFF")))
-        print(c("green", " [ 5 ] ⚡ Speedtest"))
-        print(c("green", " [ 6 ] 🖥️  System Info (disk/RAM/CPU)"))
-        print(c("green", " [ 7 ] 🔧 Service Status"))
-        print(c("green", " [ 8 ] 🔄 Restart a Service"))
-        print(c("green", " [ 9 ] 📜 Logs (manager / ssh)"))
-        print(c("green", " [10 ] ⏰ Auto Reboot: %s" % (
+        section("🖥️  MORE TOOLS")
+        print(item(1, "📊 Traffic Monitor (vnstat + top users)"))
+        print(item(2, "📡 Live Bandwidth"))
+        print(item(3, "👥 Online Users / Kick"))
+        print(item(4, "🚫 Anti-Torrent: %s" % ("ON" if cfg["anti_torrent"] else "OFF")))
+        print(item(5, "⚡ Speedtest"))
+        print(item(6, "🖥️  System Info (disk/RAM/CPU)"))
+        print(item(7, "🔧 Service Status"))
+        print(item(8, "🔄 Restart a Service"))
+        print(item(9, "📜 Logs (manager / ssh)"))
+        print(item(10, "⏰ Auto Reboot: %s" % (
             ("ON " + cfg["auto_reboot"]["time"]) if cfg["auto_reboot"]["enabled"] else "OFF")))
-        print(c("green", " [11 ] 🎨 Menu Theme: %s" % cfg["theme"]))
-        print(c("green", " [12 ] 🌐 Domain: %s" % cfg["domain"]))
-        print(c("green", " [13 ] 🩺 Run Checker Now (expiry/quota/conn)"))
-        print(c("green", " [14 ] 🖥️  UI Mode: %s (submenu/single)" % cfg.get("ui_mode", "submenu")))
-        print(c("green", " [15 ] ☁️  Cloudflare Domain Auto-Setup"))
-        print(c("green", " [ 0 ] ↩️  Return to Main Menu"))
+        print(item(11, "🎨 Menu Theme: %s" % cfg["theme"]))
+        print(item(12, "🌐 Domain: %s" % cfg["domain"]))
+        print(item(13, "🩺 Run Checker Now (expiry/quota/conn)"))
+        print(item(14, "🖥️  UI Mode: %s (single/submenu)" % cfg.get("ui_mode", "single")))
+        print(item(15, "☁️  Cloudflare Domain Auto-Setup"))
+        print(item(16, "💾 Auto Backup: %s" % tools.auto_backup_status()))
+        print(item(17, "💾 Backup & Restore Menu"))
+        print(item(0, "↩️  Return to Main Menu"))
         choice = prompt()
         if choice == "0":
             return
         elif choice == "1":
-            def _traffic():
-                print(tools.ensure_vnstat())
-                return tools.traffic_report()
-            _safe(_traffic)
+            _safe(traffic_flow)
         elif choice == "2":
             _safe(lambda: tools.live_bandwidth(samples=5))
         elif choice == "3":
@@ -310,9 +611,7 @@ def system_menu():
                     print(tools.kick_user(rows[int(sel) - 1]["username"]))
             pause()
         elif choice == "4":
-            onoff = ask("Enable anti-torrent? (y/n)",
-                        "y" if cfg["anti_torrent"] else "n")
-            _safe(lambda: tools.anti_torrent_set(onoff.lower().startswith("y")))
+            anti_torrent_flow(); pause()
         elif choice == "5":
             print(c("yellow", "Running speedtest..."))
             _safe(tools.speedtest)
@@ -336,10 +635,7 @@ def system_menu():
             which = ask("Which log? (manager/ssh)", "manager")
             _safe(lambda: tools.logs_report(which if which in ("manager", "ssh") else "manager"))
         elif choice == "10":
-            ar = cfg["auto_reboot"]
-            onoff = ask("Enable auto reboot? (y/n)", "y" if ar["enabled"] else "n")
-            when = ask("Daily time HH:MM", ar["time"])
-            _safe(lambda: tools.auto_reboot_set(onoff.lower().startswith("y"), when))
+            auto_reboot_flow(); pause()
         elif choice == "11":
             names = list(tools.THEMES)
             for i, name in enumerate(names, 1):
@@ -351,104 +647,138 @@ def system_menu():
                 print(c("green", "✅ Theme: " + names[int(sel) - 1]))
             pause()
         elif choice == "12":
-            domain = ask("Domain", cfg["domain"])
-            _safe(lambda: tools.set_domain(domain))
+            domain = ask("Domain (blank to cancel)", "")
+            if domain:
+                _safe(lambda: tools.set_domain(domain))
+            else:
+                print("Cancelled."); pause()
         elif choice == "13":
             from . import checker
             checker.cron_check(verbose=True); pause()
         elif choice == "14":
-            mode = ask("UI mode (submenu/single)", cfg.get("ui_mode", "submenu"))
+            mode = ask("UI mode (single/submenu, blank to cancel)", "")
             if mode in ("submenu", "single"):
                 tools.set_config("ui_mode", mode)
                 print(c("green", "✅ UI mode: " + mode + " (applies at main menu)"))
-            else:
+            elif mode:
                 print(c("red", "Invalid mode"))
+            else:
+                print("Cancelled.")
             pause()
         elif choice == "15":
-            print("Creates A (DNS-only) + NS records via Cloudflare API,")
-            print("sets domain and issues Let's Encrypt cert.")
-            domain = ask("Domain/subdomain", cfg["domain"])
-            ip = ask("Server IP (blank = auto-detect)", "")
-            token = getpass.getpass("Cloudflare API token (hidden, stored root-only): ").strip()
-            try:
-                print(phase4.cf_setup_full(token, domain, ip or None))
-            except Exception as e:
-                print(c("red", "❌ %s" % e))
-            pause()
+            cf_flow(); pause()
+        elif choice == "16":
+            auto_backup_flow(); pause()
+        elif choice == "17":
+            backup_menu()
         else:
             print(c("red", "Invalid option"))
 
+def _main_actions():
+    return {
+        "1": lambda: create_flow(),
+        "2": lambda: batch_user_flow("delete"),
+        "3": lambda: batch_user_flow("renew"),
+        "4": lambda: batch_user_flow("lock"),
+        "5": lambda: batch_user_flow("unlock"),
+        "6": edit_flow,
+        "7": list_flow,
+        "8": config_flow,
+        "9": lambda: create_flow(trial=True),
+        "10": bandwidth_flow,
+        "11": bulk_flow,
+        "12": protocol_menu,
+        "13": dt_proxy_menu,
+        "14": lambda: _safe(traffic_flow, do_pause=False),
+        "15": anti_torrent_flow,
+        "16": cf_flow,
+        "17": banner_flow,
+        "18": auto_reboot_flow,
+        "19": backup_flow,
+        "20": restore_flow,
+        "21": cleanup_expired_flow,
+        "22": update_flow,
+        "23": auto_execution_flow,
+        "24": system_menu,
+    }
 
 def _single_screen_menu():
-    """404-style: every category on one screen, numbered."""
+    """404-style main screen: every category numbered on one screen."""
+    actions = _main_actions()
     while True:
         header()
-        rows = protocols.status()
-        actions = []
-        def add(label, fn):
-            actions.append((label, fn))
-            print(c("green", " [%2d ] %s" % (len(actions), label)))
-        print(c("orange", " --- USER MANAGEMENT ---"))
-        add("Create Account", lambda: create_flow())
-        add("Create Trial Account", lambda: create_flow(trial=True))
-        add("List Accounts", lambda: user_table())
-        add("User Menu (delete/lock/renew/bulk/edit/config/banner)", user_menu)
-        print(c("orange", " --- PROTOCOL & PANEL ---"))
-        for r in rows:
-            state = "(Active)" if r["active"] else "(Inactive)"
-            add("%s %s" % (r["label"], state),
-                (lambda name: lambda: _protocol_action(name))(r["name"]))
-        print(c("orange", " --- SYSTEM ---"))
-        add("Backup & Restore", backup_menu)
-        add("System Tools (traffic/theme/domain/CF/UI...)", system_menu)
-        print(c("green", " [ 0 ] ❌ Exit"))
+        cfg = tools.load_config()
+        print()
+        section("👤 USER MANAGEMENT")
+        two_col([
+            ((1, "Create New User"), (6, "Edit User Details")),
+            ((2, "Delete User"), (7, "List Managed Users")),
+            ((3, "Renew User Account"), (8, "Generate Client Config")),
+            ((4, "Lock User Account"), (9, "Create Trial Account")),
+            ((5, "Unlock User Account"), (10, "View User Bandwidth")),
+            ((11, "Bulk Create Users"), None),
+        ])
+        print()
+        section("🌐 VPN & PROTOCOLS")
+        two_col([
+            ((12, "Protocol Manager"), (14, "Traffic Monitor")),
+            ((13, "DT Proxy Manager"), (15, "Block Torrent (Anti-P2P)")),
+        ])
+        print()
+        section("⚙️  SYSTEM SETTINGS")
+        auto_exec = "ON" if auto_execution_status() else "OFF"
+        two_col([
+            ((16, "CloudFlare Domain"), (19, "Backup User Data")),
+            ((17, "SSH Banner Config"), (20, "Restore User Data")),
+            ((18, "Auto-Reboot Task"), (21, "Cleanup Expired Users")),
+            ((22, "Update Script"), (23, "Auto Execution (%s)" % auto_exec)),
+            ((24, "More Tools"), None),
+        ])
+        print()
+        section("🔥 DANGER ZONE", color="red")
+        if term_width() < 70:
+            print(" " + c("cyan", "[99 ]") + " " + c("red", "Uninstall Script"))
+            print(item(0, "Exit"))
+        else:
+            print(_pad(" " + c("cyan", "[99 ]") + " " + c("red", "Uninstall Script"), 39)
+                  + item(0, "Exit"))
         choice = prompt()
         if choice == "0":
             print(c("cyan", "Goodbye."))
             return
-        if choice.isdigit() and 1 <= int(choice) <= len(actions):
-            actions[int(choice) - 1][1]()
+        elif choice == "99":
+            if uninstall_flow():
+                return
+            pause()
+        elif choice in actions:
+            actions[choice]()
             pause()
         else:
             print(c("red", "Invalid option"))
 
-def _protocol_action(name):
-    print(protocols.info(name))
-    print(c("green", " [ 1 ] Install / Reinstall"))
-    print(c("green", " [ 2 ] Uninstall"))
-    print(c("green", " [ 0 ] ↩️  Back"))
-    sub = prompt()
-    try:
-        if sub == "1":
-            print(c("green", "✅ " + protocols.install(name)))
-        elif sub == "2":
-            print(c("green", "✅ " + protocols.uninstall(name)))
-    except Exception as e:
-        print(c("red", "❌ %s" % e))
-
 def main_menu():
-    if tools.load_config().get("ui_mode") == "single":
-        _single_screen_menu()
+    if tools.load_config().get("ui_mode") == "submenu":
+        while True:
+            header()
+            section("📋 MAIN MENU")
+            print(item(1, "👤 User Management"))
+            print(item(2, "🌐 Protocol & Panel Management"))
+            print(item(3, "💾 Backup & Restore"))
+            print(item(4, "🖥️  System Tools"))
+            print(item(0, "❌ Exit"))
+            choice = prompt()
+            if choice == "0":
+                print(c("cyan", "Goodbye."))
+                return
+            elif choice == "1":
+                user_menu()
+            elif choice == "2":
+                protocol_menu()
+            elif choice == "3":
+                backup_menu()
+            elif choice == "4":
+                system_menu()
+            else:
+                print(c("red", "Invalid option"))
         return
-    while True:
-        header()
-        print(c("purple", "==========[ 📋 MAIN MENU ]==========="))
-        print(c("green", " [ 1 ] 👤 User Management"))
-        print(c("green", " [ 2 ] 🔌 Protocol & Panel Management"))
-        print(c("green", " [ 3 ] 💾 Backup & Restore"))
-        print(c("green", " [ 4 ] 🖥️  System Tools"))
-        print(c("green", " [ 0 ] ❌ Exit"))
-        choice = prompt()
-        if choice == "0":
-            print(c("cyan", "Goodbye."))
-            return
-        elif choice == "1":
-            user_menu()
-        elif choice == "2":
-            protocol_menu()
-        elif choice == "3":
-            backup_menu()
-        elif choice == "4":
-            system_menu()
-        else:
-            print(c("red", "Invalid option"))
+    _single_screen_menu()
