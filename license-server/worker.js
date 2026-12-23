@@ -1,6 +1,9 @@
 // Illumoria Manager license server — Cloudflare Worker + KV.
 // Bindings: LICENSES (KV), ADMIN_SECRET (secret), HMAC_SECRET (secret).
 // Keys are stored only as SHA-256 hashes in KV.
+// IP lock: a key may be pre-locked to an IP at generation (ip_lock);
+// otherwise it locks to the first activation IP. Activation/verify
+// from any other IP is rejected.
 const enc = new TextEncoder();
 async function sha256hex(s){const b=await crypto.subtle.digest("SHA-256",enc.encode(s));return [...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,"0")).join("");}
 async function hmac(secret,msg){const k=await crypto.subtle.importKey("raw",enc.encode(secret),{name:"HMAC",hash:"SHA-256"},false,["sign"]);const s=await crypto.subtle.sign("HMAC",k,enc.encode(msg));return [...new Uint8Array(s)].map(x=>x.toString(16).padStart(2,"0")).join("");}
@@ -11,6 +14,17 @@ function isAdmin(req,env){const a=req.headers.get("Authorization")||"";return en
 async function loadKey(env,key){if(!key)return null;const h=await sha256hex(key.trim().toUpperCase());const v=await env.LICENSES.get("key:"+h);return v?{hash:h,rec:JSON.parse(v)}:null;}
 async function saveKey(env,hash,rec){await env.LICENSES.put("key:"+hash,JSON.stringify(rec));}
 function statusOf(rec){if(rec.revoked)return "revoked";if(Date.now()>Date.parse(rec.expires_at))return "expired";return "active";}
+function validIp(s){
+  if(!s)return false;
+  if(/^\d{1,3}(\.\d{1,3}){3}$/.test(s))return s.split(".").every(p=>parseInt(p,10)<=255);
+  return /^[0-9a-fA-F:]+$/.test(s)&&s.includes(":");
+}
+function publicInfo(rec){
+  return {note:rec.note||"",status:statusOf(rec),days:rec.days||null,
+    created_at:rec.created_at,expires_at:rec.expires_at,
+    ip_lock:rec.ip_lock||null,ip:rec.ip||null,
+    activated_at:rec.activated_at||null,last_verify:rec.last_verify||null};
+}
 export default{async fetch(req,env){
   const url=new URL(req.url);const path=url.pathname;
   if(path==="/"||path==="/health")return json({ok:true,service:"illumoria-license"});
@@ -18,17 +32,25 @@ export default{async fetch(req,env){
   if(path==="/admin/keys"&&req.method==="POST"){
     if(!isAdmin(req,env))return json({ok:false,error:"unauthorized"},401);
     const days=Math.max(1,Math.min(36500,parseInt(body.days||30,10)||30));
+    let ipLock=String(body.ip_lock||"").trim()||null;
+    if(ipLock&&!validIp(ipLock))return json({ok:false,error:"invalid_ip"},400);
     const key=genKey();const hash=await sha256hex(key);
     const now=new Date();const exp=new Date(now.getTime()+days*864e5);
-    const rec={note:String(body.note||""),days,created_at:now.toISOString(),expires_at:exp.toISOString(),ip:null,activated_at:null,revoked:false,last_verify:null};
+    const rec={note:String(body.note||""),days,created_at:now.toISOString(),expires_at:exp.toISOString(),ip_lock:ipLock,ip:null,activated_at:null,revoked:false,last_verify:null};
     await saveKey(env,hash,rec);
-    return json({ok:true,key,expires_at:rec.expires_at,days,note:rec.note});
+    return json({ok:true,key,expires_at:rec.expires_at,days,note:rec.note,ip_lock:ipLock});
   }
   if(path==="/admin/keys"&&req.method==="GET"){
     if(!isAdmin(req,env))return json({ok:false,error:"unauthorized"},401);
     const list=await env.LICENSES.list({prefix:"key:"});const out=[];
-    for(const k of list.keys){const v=await env.LICENSES.get(k.name);if(v){const r=JSON.parse(v);out.push({hash:k.name.slice(4,16),note:r.note,status:statusOf(r),expires_at:r.expires_at,ip:r.ip,activated_at:r.activated_at,last_verify:r.last_verify});}}
+    for(const k of list.keys){const v=await env.LICENSES.get(k.name);if(v){const r=JSON.parse(v);out.push({hash:k.name.slice(4,16),...publicInfo(r)});}}
+    out.sort((a,b)=>String(b.created_at).localeCompare(String(a.created_at)));
     return json({ok:true,keys:out});
+  }
+  if(path==="/admin/check"&&req.method==="POST"){
+    if(!isAdmin(req,env))return json({ok:false,error:"unauthorized"},401);
+    const f=await loadKey(env,body.key);if(!f)return json({ok:false,error:"invalid_key"},404);
+    return json({ok:true,key_info:{hash:f.hash.slice(0,12),...publicInfo(f.rec)}});
   }
   if(path==="/admin/revoke"&&req.method==="POST"){
     if(!isAdmin(req,env))return json({ok:false,error:"unauthorized"},401);
@@ -42,10 +64,11 @@ export default{async fetch(req,env){
     if(!f)return signed(env,{ok:false,error:"invalid_key"});
     const rec=f.rec;const st=statusOf(rec);
     if(st!=="active")return signed(env,{ok:false,error:st,status:st,expires_at:rec.expires_at});
-    if(rec.ip&&ip&&rec.ip!==ip)return signed(env,{ok:false,error:"ip_mismatch",status:"active",expires_at:rec.expires_at});
-    if(path==="/activate"&&!rec.ip){rec.ip=ip||null;rec.activated_at=new Date().toISOString();}
+    const lockedTo=rec.ip_lock||rec.ip||null;
+    if(lockedTo&&ip&&lockedTo!==ip)return signed(env,{ok:false,error:"ip_mismatch",status:"active",expires_at:rec.expires_at,ip_lock:lockedTo});
+    if(path==="/activate"&&!rec.ip){rec.ip=ip||rec.ip_lock||null;rec.activated_at=new Date().toISOString();}
     rec.last_verify=new Date().toISOString();await saveKey(env,f.hash,rec);
-    return signed(env,{ok:true,status:"active",expires_at:rec.expires_at,ip:rec.ip,note:rec.note});
+    return signed(env,{ok:true,status:"active",expires_at:rec.expires_at,ip:rec.ip,ip_lock:rec.ip_lock||null,note:rec.note});
   }
   return json({ok:false,error:"not_found"},404);
 }};

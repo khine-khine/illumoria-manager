@@ -10,7 +10,9 @@ VPS အသစ် ဘယ်မှာမဆို (Ubuntu/Debian/AlmaLinux/Rocky/R
 bash <(curl -Ls https://raw.githubusercontent.com/khine-khine/illumoria-manager/main/install.sh)
 ```
 
-Install ချိန် **license key** တောင်းမယ် (`ILLU-XXXX-XXXX-XXXX-XXXX`)။ Key က server IP နဲ့ lock ဖြစ်ပြီး menu header မှာ `License Expiry : YYYY-MM-DD (Verified)` ပြမယ်။ Env နဲ့ ကြိုပေးချင်ရင် `ILLUMORIA_LICENSE_KEY=... bash <(curl ...)`။ License ကုန်/revoke ဖြစ်ရင် menu ပဲ ပိတ်မယ် — SSH account/protocol တွေ ဆက် run နေမယ်၊ customer မပျက်ပါ။ Daily auto-verify + offline ၇ ရက် grace ပါတယ်။
+Install ချိန် **license key** တောင်းမယ် (`ILLU-XXXX-XXXX-XXXX-XXXX`)။ Key က server IP နဲ့ lock ဖြစ်ပြီး (key ထုတ်ချိန် IP ကြို lock လုပ်ထားလို့ရတယ်၊ မလုပ်ထားရင် ပထမ activate လုပ်တဲ့ IP နဲ့ lock ဖြစ်မယ်၊ တခြား IP က activate လုပ်ရင် ငြင်းမယ်) — menu header မှာ `License Expiry : YYYY-MM-DD (Verified)` ပြမယ်။ Env နဲ့ ကြိုပေးချင်ရင် `ILLUMORIA_LICENSE_KEY=... bash <(curl ...)`။ License ကုန်/revoke ဖြစ်ရင် menu ပဲ ပိတ်မယ် — SSH account/protocol တွေ ဆက် run နေမယ်၊ customer မပျက်ပါ။ Daily auto-verify + offline ၇ ရက် grace ပါတယ်။
+
+License key ထုတ်ရန် admin bot: **@illumoriaLicenseBot** (Generate/List/Check/Revoke, IP lock ရွေးချယ်ခွင့်ပါ)။
 
 ⚠️ ရိုးရိုးသားသား: code public မို့ license စစ်တဲ့အပိုင်း ဖြုတ်ပြီး crack လုပ်လို့ရတယ် (အခြား manager လည်း ဒီအားနည်းချက်ရှိတယ်)။ License က သာမန် user အတွက် အတားအဆီးပဲ ဖြစ်ပြီး လုံးဝကာကွယ်မှု မဟုတ်ပါ။
 
