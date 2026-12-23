@@ -8,6 +8,19 @@
 # Env: ILLUMORIA_DOMAIN, ILLUMORIA_DISK_MIN_MB (default 500),
 #      ILLUMORIA_OS_RELEASE (test override for OS detection)
 set -eu
+# ------------------------------------------------------------ one-click bootstrap
+# Works as: bash <(curl -Ls https://raw.githubusercontent.com/khine-khine/illumoria-manager/main/install.sh)
+# When run outside a repo checkout, download the repo tarball first.
+_BOOT_SRC="$(cd "$(dirname "$0")" 2>/dev/null && pwd)"
+if [ ! -f "$_BOOT_SRC/manager.py" ] || [ ! -d "$_BOOT_SRC/app" ]; then
+  echo "Downloading Illumoria Manager..."
+  _TMP="$(mktemp -d)"
+  curl -Ls https://codeload.github.com/khine-khine/illumoria-manager/tar.gz/refs/heads/main -o "$_TMP/repo.tar.gz" || {
+    echo "❌ FAILED: download failed (network?)."; exit 1; }
+  tar -xzf "$_TMP/repo.tar.gz" -C "$_TMP" || { echo "❌ FAILED: extract failed."; exit 1; }
+  exec bash "$_TMP/illumoria-manager-main/install.sh" "$@"
+fi
+
 SRC_DIR="$(cd "$(dirname "$0")" && pwd)"
 INSTALL_DIR="/opt/illumoria-manager"
 CONF_DIR="/etc/illumoria-manager"
@@ -122,7 +135,9 @@ python3 -c 'import sys; assert sys.version_info >= (3,6), sys.version; print("py
 # ------------------------------------------------------------ files
 mkdir -p "$INSTALL_DIR" "$CONF_DIR"
 chmod 700 "$CONF_DIR"
-cp -r "$SRC_DIR/manager.py" "$SRC_DIR/app" "$SRC_DIR/servers" "$INSTALL_DIR/"
+if [ "$SRC_DIR" != "$INSTALL_DIR" ]; then
+  cp -r "$SRC_DIR/manager.py" "$SRC_DIR/app" "$SRC_DIR/servers" "$INSTALL_DIR/"
+fi
 chmod +x "$INSTALL_DIR/manager.py"
 chmod -R a+rX "$INSTALL_DIR"
 find "$INSTALL_DIR" -name __pycache__ -type d -exec rm -rf {} + 2>/dev/null || true
@@ -239,6 +254,7 @@ if command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state >/dev/null 2>
   firewall-cmd --reload >/dev/null 2>&1 || true
   echo "firewalld: opened 22/2222/443 tcp"
 fi
+mkdir -p /run/sshd
 sshd -t
 if [ "$OS_FAMILY" = rhel ]; then
   systemctl restart sshd
@@ -250,6 +266,7 @@ fi
 cat > /etc/cron.d/illumoria-manager <<'EOF'
 * * * * * root /usr/local/bin/menu --cron-check >> /var/log/illumoria-manager.log 2>&1
 @reboot root /usr/local/bin/menu --cron-check >> /var/log/illumoria-manager.log 2>&1
+17 3 * * * root /usr/local/bin/menu license-verify >> /var/log/illumoria-manager.log 2>&1
 EOF
 chmod 644 /etc/cron.d/illumoria-manager
 systemctl enable --now cron >/dev/null 2>&1 || systemctl enable --now crond >/dev/null 2>&1 || true
@@ -270,6 +287,28 @@ systemctl daemon-reload
 systemctl enable illumoria-anti-torrent >/dev/null 2>&1 || true
 
 /usr/local/bin/menu --cron-check || true
+
+# ------------------------------------------------------------ license
+# Existing valid license is kept. New install prompts for a key
+# (or ILLUMORIA_LICENSE_KEY env). Menu stays blocked until activated;
+# SSH/users/protocols are never stopped by license state.
+if /usr/local/bin/menu license-status 2>/dev/null | grep -q "state: valid"; then
+  echo "✅ License: existing valid license kept"
+elif [ -n "${ILLUMORIA_LICENSE_KEY:-}" ]; then
+  /usr/local/bin/menu license-activate "$ILLUMORIA_LICENSE_KEY" || \
+    echo "⚠️ License activation failed — run: menu license-activate YOUR-KEY"
+elif [ -t 0 ]; then
+  printf "🔑 License key ထည့်ပါ (ILLU-XXXX-XXXX-XXXX-XXXX): "
+  read -r _LIC_KEY || _LIC_KEY=""
+  if [ -n "$_LIC_KEY" ]; then
+    /usr/local/bin/menu license-activate "$_LIC_KEY" || \
+      echo "⚠️ License activation failed — run: menu license-activate YOUR-KEY"
+  else
+    echo "⚠️ No license key entered — menu will ask on first run."
+  fi
+else
+  echo "⚠️ No license key (non-interactive) — run: menu license-activate YOUR-KEY"
+fi
 
 # ------------------------------------------------------------ honest verify
 FAIL=0

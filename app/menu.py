@@ -1,7 +1,7 @@
 import getpass, os, re, shutil, subprocess, sys, time, unicodedata
-from . import backup, db, phase4, protocols, quota, system, tools, users
+from . import backup, db, license as lic, phase4, protocols, quota, system, tools, users
 
-VERSION = "v0.8.0-gap-audit"
+VERSION = "v0.9.0-license"
 # old color name -> theme role
 _ROLE = {"purple": "banner", "cyan": "title", "yellow": "accent",
          "green": "menu", "red": "error", "blue": "line", "dim": "dim"}
@@ -51,6 +51,9 @@ def header():
     print(c("yellow", _center("Developed by: Illumoria \U0001F1F2\U0001F1F2", width)))
     print(c("purple", "-" * width))
     print(c("orange", "Version") + "        : " + c("green", VERSION + " (Own Build)"))
+    _lic = lic.header_line()
+    _lab, _, _val = _lic.partition(":")
+    print(c("orange", _lab.strip()) + " : " + c("green", _val.strip()))
     print(c("blue", "-" * width))
     managed = len(db.list_users())
     rows = [
@@ -1145,7 +1148,34 @@ def _single_screen_menu():
         else:
             print(c("red", "Invalid option"))
 
+def _license_gate():
+    """True if menu may open. Expired/revoked/none blocks menu only;
+    SSH/users/protocols keep running. Offers key entry."""
+    st = lic.state()
+    if st == "grace-expired":
+        st = lic.verify_online()
+        if st == "valid":
+            return True
+    if lic.menu_allowed():
+        return True
+    header()
+    print(c("red", "🔑 License %s — menu ပိတ်ထားပါတယ်။" % st))
+    print("SSH account/protocol တွေ ဆက် run နေပါတယ်၊ customer မပျက်ပါ။")
+    print("License key အသစ် ထည့်ပါ (blank = exit):")
+    try:
+        key = input("Key: ").strip()
+    except (EOFError, KeyboardInterrupt):
+        return False
+    if not key:
+        return False
+    ok, msg = lic.activate(key)
+    print(msg)
+    return ok
+
+
 def main_menu():
+    if not _license_gate():
+        return
     if tools.load_config().get("ui_mode") == "submenu":
         while True:
             header()

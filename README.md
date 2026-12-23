@@ -7,10 +7,12 @@
 VPS အသစ် ဘယ်မှာမဆို (Ubuntu/Debian/AlmaLinux/Rocky/RHEL) တစ်ကြောင်းထဲ install:
 
 ```bash
-sudo -i; git clone https://github.com/khine-khine/illumoria-manager.git && cd illumoria-manager && bash install.sh && menu
+bash <(curl -Ls https://raw.githubusercontent.com/khine-khine/illumoria-manager/main/install.sh)
 ```
 
-⚠️ Repo က private မို့ git clone မှာ GitHub auth (login/PAT/SSH key) လိုတယ်။ Auth မထည့်ချင်ရင် bundle နည်း သုံး — ကိုယ့်စက်ကနေ tarball လုပ်ပြီး scp ပို့:
+Install ချိန် **license key** တောင်းမယ် (`ILLU-XXXX-XXXX-XXXX-XXXX`)။ Key က server IP နဲ့ lock ဖြစ်ပြီး menu header မှာ `License Expiry : YYYY-MM-DD (Verified)` ပြမယ်။ Env နဲ့ ကြိုပေးချင်ရင် `ILLUMORIA_LICENSE_KEY=... bash <(curl ...)`။ License ကုန်/revoke ဖြစ်ရင် menu ပဲ ပိတ်မယ် — SSH account/protocol တွေ ဆက် run နေမယ်၊ customer မပျက်ပါ။ Daily auto-verify + offline ၇ ရက် grace ပါတယ်။
+
+⚠️ ရိုးရိုးသားသား: code public မို့ license စစ်တဲ့အပိုင်း ဖြုတ်ပြီး crack လုပ်လို့ရတယ် (404 လည်း ဒီအားနည်းချက်ရှိတယ်)။ License က သာမန် user အတွက် အတားအဆီးပဲ ဖြစ်ပြီး လုံးဝကာကွယ်မှု မဟုတ်ပါ။
 
 ```bash
 # ကိုယ့်စက်မှာ (repo folder ထဲက):

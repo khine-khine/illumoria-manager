@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from app import checker, db, menu, phase4, protocols, system, tools, users
+from app import checker, db, license as lic, menu, phase4, protocols, system, tools, users
 
 def usage():
     print("Usage: menu                      interactive TUI")
@@ -33,6 +33,7 @@ def usage():
     print("       menu client-config USER [PASSWORD]")
     print("       menu banner [set STYLE [TEXT...]]")
     print("       menu ui-mode [submenu|single]")
+    print("       menu license-activate KEY | license-status | license-verify")
     print("       menu cf-setup DOMAIN [IP] [--dry-run]  (token via CF_API_TOKEN env)")
 
 def main(argv):
@@ -219,6 +220,12 @@ def main(argv):
                                        dry_run=dry))
         except Exception as e:
             print("ERROR: %s" % e); return 1
+    elif cmd == "license-activate" and args:
+        ok, msg = lic.activate(args[0]); print(msg); return 0 if ok else 1
+    elif cmd == "license-status":
+        print(lic.header_line()); print("state:", lic.state())
+    elif cmd == "license-verify":
+        print("state:", lic.verify_online())
     elif cmd in ("-h", "--help", "help"):
         usage()
     else:

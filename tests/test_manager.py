@@ -163,3 +163,50 @@ class TestBannerAndConfig(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class LicenseStateTest(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        from app import license as lic
+        self.lic = lic
+        self.tmp = tempfile.mkdtemp()
+        self.old = (lic.CONF_DIR, lic.LICENSE_FILE)
+        lic.CONF_DIR = self.tmp
+        lic.LICENSE_FILE = self.tmp + "/license.json"
+
+    def tearDown(self):
+        self.lic.CONF_DIR, self.lic.LICENSE_FILE = self.old
+
+    def _save(self, **kw):
+        import time
+        d = {"key": "ILLU-TEST", "ip": "1.2.3.4", "status": "active",
+             "expires_at": "2099-01-01T00:00:00.000Z",
+             "last_verified": time.time()}
+        d.update(kw)
+        self.lic.save(d)
+
+    def test_none(self):
+        self.assertEqual(self.lic.state(), "none")
+        self.assertFalse(self.lic.menu_allowed())
+
+    def test_valid(self):
+        self._save()
+        self.assertEqual(self.lic.state(), "valid")
+        self.assertTrue(self.lic.menu_allowed())
+        self.assertIn("2099-01-01 (Verified)", self.lic.header_line())
+
+    def test_expired(self):
+        self._save(expires_at="2020-01-01T00:00:00.000Z")
+        self.assertEqual(self.lic.state(), "expired")
+        self.assertFalse(self.lic.menu_allowed())
+
+    def test_revoked(self):
+        self._save(status="revoked")
+        self.assertEqual(self.lic.state(), "revoked")
+
+    def test_grace_expired(self):
+        import time
+        self._save(last_verified=time.time() - 8 * 86400)
+        self.assertEqual(self.lic.state(), "grace-expired")
+        self._save(last_verified=time.time() - 6 * 86400)
+        self.assertEqual(self.lic.state(), "valid")
