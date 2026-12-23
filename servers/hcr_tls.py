@@ -5,7 +5,8 @@ HCR (HTTP/Custom Relay) is a proprietary framed protocol with no public
 spec; official HCR clients will not connect here. This equivalent covers
 the same use case: TLS-wrapped SSH on a dedicated port with a real
 (Let's Encrypt) certificate and SNI hostname.
-Usage: hcr_tls.py PORT CERT KEY
+Usage: hcr_tls.py PORT CERT KEY   (CERT=none KEY=none => plain TCP,
+404-style TLS-off mode)
 """
 import socket, ssl, sys, threading
 
@@ -37,21 +38,25 @@ def handle(client):
 
 def main():
     port, cert, key = int(sys.argv[1]), sys.argv[2], sys.argv[3]
-    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    ctx.load_cert_chain(cert, key)
+    ctx = None
+    if cert != "none":
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(cert, key)
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     srv.bind(("0.0.0.0", port))
     srv.listen(200)
-    print("illumoria hcr-tls listening on %d/tcp" % port, flush=True)
+    print("illumoria hcr listening on %d/tcp tls=%s" % (port, bool(ctx)),
+          flush=True)
     while True:
         conn, _ = srv.accept()
-        try:
-            tls = ctx.wrap_socket(conn, server_side=True)
-        except (ssl.SSLError, OSError):
-            conn.close()
-            continue
-        threading.Thread(target=handle, args=(tls,), daemon=True).start()
+        if ctx:
+            try:
+                conn = ctx.wrap_socket(conn, server_side=True)
+            except (ssl.SSLError, OSError):
+                conn.close()
+                continue
+        threading.Thread(target=handle, args=(conn,), daemon=True).start()
 
 if __name__ == "__main__":
     main()

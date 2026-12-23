@@ -1,7 +1,7 @@
 import getpass, os, re, shutil, subprocess, sys, time, unicodedata
 from . import backup, db, phase4, protocols, quota, system, tools, users
 
-VERSION = "v0.6.1-nginx-fwd"
+VERSION = "v0.7.0-404v1010"
 # old color name -> theme role
 _ROLE = {"purple": "banner", "cyan": "title", "yellow": "accent",
          "green": "menu", "red": "error", "blue": "line", "dim": "dim"}
@@ -439,6 +439,44 @@ def _safe(fn, do_pause=True):
 def traffic_flow():
     return tools.ensure_vnstat() + "\n" + tools.traffic_report()
 
+def _install_opts(name):
+    """404-style install prompts. Returns opts dict, or None to cancel.
+    Blank = labelled default, 0 = cancel."""
+    if name == "ws-proxy":
+        print("Select Websockets Proxy version/mode (own implementation):")
+        print(item(1, "WS only (Port 80)"))
+        print(item(2, "WSS only (Port 8443, TLS)"))
+        print(item(3, "Both WS 80 + WSS 8443"))
+        print(item(0, "Cancel"))
+        sel = ask("Enter version/mode number", "3")
+        modes = {"1": "ws", "2": "wss", "3": "both"}
+        if sel == "0":
+            return None
+        if sel not in modes:
+            print(c("red", "Invalid option")); return None
+        return {"mode": modes[sel]}
+    if name == "openvpn":
+        print("Select OpenVPN protocol:")
+        print(item(1, "UDP only (Port 1194)"))
+        print(item(2, "TCP only (Port 7505)"))
+        print(item(3, "UDP + TCP (1194 + 7505)"))
+        print(item(0, "Cancel"))
+        sel = ask("Enter protocol number", "3")
+        modes = {"1": "udp", "2": "tcp", "3": "both"}
+        if sel == "0":
+            return None
+        if sel not in modes:
+            print(c("red", "Invalid option")); return None
+        return {"mode": modes[sel]}
+    if name == "hcr":
+        sel = ask("Enable TLS? (y/n, 0 to cancel)", "y").lower()
+        if sel == "0":
+            return None
+        if sel not in ("y", "yes", "n", "no"):
+            print(c("red", "Invalid option")); return None
+        return {"tls": sel in ("y", "yes")}
+    return {}
+
 def _protocol_action(name, verb):
     row = next((r for r in protocols.status() if r["name"] == name), None)
     print(protocols.info(name))
@@ -447,9 +485,35 @@ def _protocol_action(name, verb):
             if row and row["active"]:
                 print(c("green", "\u2705 Already Active (no reinstall needed)"))
                 return
+            free = protocols.disk_free_mb()
+            need = protocols.disk_min_mb(name)
+            print("Disk free: %dMB (minimum required: %dMB)" % (free, need))
+            if 0 <= free < need:
+                print(c("red", "\u274c FAILED: not enough disk space — "
+                        "install aborted, nothing changed."))
+                return
+            conflict = protocols.panel_conflict(name)
+            if conflict:
+                print(c("yellow", "\u26a0\ufe0f " + conflict))
+                return
+            opts = _install_opts(name)
+            if opts is None:
+                print("Cancelled."); return
+            if name in protocols.PANELS:
+                print("This downloads the official %s release tarball "
+                      "(no upstream install script, no system update), "
+                      "random port + credentials stored root-only."
+                      % row["label"])
+                if ask("Install %s? (y/n, blank to cancel)" % row["label"],
+                       "").lower() not in ("y", "yes"):
+                    print("Cancelled."); return
             print(c("yellow", "Installing... (may take a few minutes)"))
-            print(c("green", "\u2705 " + protocols.install(name)))
+            print(c("green", "\u2705 SUCCESS: " + protocols.install(name, **opts)))
         else:
+            if row and not row["installed"]:
+                print(c("yellow", "\u2139\ufe0f %s is not installed, "
+                        "nothing to do." % row["label"]))
+                return
             if ask("Uninstall %s? (y/n, blank to cancel)" % name, "") \
                     .lower() not in ("y", "yes"):
                 print("Cancelled."); return
@@ -466,8 +530,10 @@ def _nginx_manage():
     choice = prompt()
     if choice == "1":
         try:
+            print("Disk free: %dMB (minimum required: %dMB)"
+                  % (protocols.disk_free_mb(), protocols.disk_min_mb("nginx")))
             print(c("yellow", "Installing... (may take a few minutes)"))
-            print(c("green", "\u2705 " + protocols.install("nginx")))
+            print(c("green", "\u2705 SUCCESS: " + protocols.install("nginx")))
         except Exception as e:
             print(c("red", "\u274c %s" % e))
     elif choice == "2":
@@ -475,7 +541,11 @@ def _nginx_manage():
     else:
         print("Cancelled.")
 
-# (number, emoji, label, protocol name, verb) in exact 404 screen order
+# (number, emoji, label, protocol name, verb) in exact Channel404
+# v1.0.10 screen order (Phase A test log): 1-11, 16/17 ZiVPN, 22/23
+# HCR, 18-21 Psiphon/OpenVPN, panels 12-15 last. Ports adapted where
+# ours differ: Nginx 8880, HCR 8445 (DT uses 8080), OpenVPN 1194+7505.
+# DT Proxy is NOT here — it lives on main menu [13], like 404.
 _PROTOCOL_ROWS = [
     (1, "\U0001F680", "Install badvpn (UDP 7300)", "badvpn", "install"),
     (2, "\U0001F5D1\uFE0F", "Uninstall badvpn", "badvpn", "uninstall"),
@@ -485,51 +555,57 @@ _PROTOCOL_ROWS = [
     (6, "\U0001F5D1\uFE0F", "Uninstall SSL Tunnel", "ssl-tunnel", "uninstall"),
     (7, "\U0001F4E1", "Install/View DNSTT (Port 53)", "dnstt", "install"),
     (8, "\U0001F5D1\uFE0F", "Uninstall DNSTT", "dnstt", "uninstall"),
-    (9, "\U0001F985", "Install Websockets Proxy", "ws-proxy", "install"),
+    (9, "\U0001F985", "Install Websockets Proxy (Select Version)", "ws-proxy", "install"),
     (10, "\U0001F5D1\uFE0F", "Uninstall Websockets Proxy", "ws-proxy", "uninstall"),
     (11, "\U0001F310", "Install/Manage Nginx Proxy (8880)", "nginx", "manage"),
-    (14, "\U0001F6E1\uFE0F", "Install HCR (TLS 8445)", "hcr", "install"),
-    (15, "\U0001F5D1\uFE0F", "Uninstall HCR", "hcr", "uninstall"),
     (16, "\U0001F6E1\uFE0F", "Install ZiVPN (UDP 5667)", "zivpn", "install"),
     (17, "\U0001F5D1\uFE0F", "Uninstall ZiVPN", "zivpn", "uninstall"),
-    (18, "\U0001F6E1\uFE0F", "Install Psiphon OSSH 8444", "psiphon", "install"),
-    (19, "\U0001F5D1\uFE0F", "Uninstall Psiphon", "psiphon", "uninstall"),
-    (20, "\U0001F510", "Install OpenVPN UDP 1194 + TCP 7505", "openvpn", "install"),
-    (21, "\U0001F5D1\uFE0F", "Uninstall OpenVPN", "openvpn", "uninstall"),
-    (22, "\U0001F680", "Install DT Proxy 8080", "dt-proxy", "install"),
-    (23, "\U0001F5D1\uFE0F", "Uninstall DT Proxy", "dt-proxy", "uninstall"),
+    (22, "\U0001F680", "Install HCR Server (Port 8445)", "hcr", "install"),
+    (23, "\U0001F5D1\uFE0F", "Uninstall HCR Server", "hcr", "uninstall"),
+    (18, "\U0001F6E1\uFE0F", "Install Psiphon Server", "psiphon", "install"),
+    (19, "\U0001F5D1\uFE0F", "Uninstall Psiphon Server", "psiphon", "uninstall"),
+    (20, "\U0001F6E1\uFE0F", "Install OpenVPN Server (UDP 1194 + TCP 7505)", "openvpn", "install"),
+    (21, "\U0001F5D1\uFE0F", "Uninstall OpenVPN Server", "openvpn", "uninstall"),
+]
+_PANEL_ROWS = [
+    (12, "\U0001F4BB", "Install X-UI Panel", "x-ui", "install"),
+    (13, "\U0001F5D1\uFE0F", "Uninstall X-UI Panel", "x-ui", "uninstall"),
+    (14, "\U0001F4BB", "Install 3X-UI Panel", "3x-ui", "install"),
+    (15, "\U0001F5D1\uFE0F", "Uninstall 3X-UI Panel", "3x-ui", "uninstall"),
 ]
 
 def protocol_menu():
-    """404-style single column, header repeated, status right-aligned."""
-    by_num = {r[0]: r for r in _PROTOCOL_ROWS}
+    """404 v1.0.10-style single column, header repeated, status
+    right-aligned. Panels show (Not Installed) when absent."""
+    by_num = {r[0]: r for r in _PROTOCOL_ROWS + _PANEL_ROWS}
     while True:
         header()
         print()
         section("\U0001F50C PROTOCOL & PANEL MANAGEMENT")
-        status = {r["name"]: r["active"] for r in protocols.status()}
+        status = {r["name"]: r for r in protocols.status()}
         width = min(term_width(), 78)
         print(c("orange", "  --- TUNNELLING PROTOCOLS---"))
         for num, emoji, label, name, verb in _PROTOCOL_ROWS:
             line = " " + c("cyan", "[%2d ]" % num) + " " + emoji + " " + c("green", label)
             if verb in ("install", "manage"):
-                state = "(Active)" if status.get(name) else "(Inactive)"
+                state = "(Active)" if status[name]["active"] else "(Inactive)"
                 line = _pad(line, width - len(state)) + c("grey", state)
             print(line)
         print(c("orange", "  --- \U0001F4BB MANAGEMENT PANELS ---"))
-        xui_state = "(Active)" if status.get("x-ui") else "(Not Installed)"
-        line = " " + c("cyan", "[12 ]") + " \U0001F4BB " + c("green", "Install X-UI Panel")
-        print(_pad(line, width - len(xui_state)) + c("grey", xui_state))
-        print(" " + c("cyan", "[13 ]") + " \U0001F5D1\uFE0F " + c("green", "Uninstall X-UI Panel"))
+        for num, emoji, label, name, verb in _PANEL_ROWS:
+            line = " " + c("cyan", "[%2d ]" % num) + " " + emoji + " " + c("green", label)
+            if verb == "install":
+                row = status[name]
+                state = ("(Active)" if row["active"] else
+                         "(Inactive)" if row["installed"]
+                         else "(Not Installed)")
+                line = _pad(line, width - len(state)) + c("grey", state)
+            print(line)
         print(c("purple", "~" * width))
         print(item(0, "\u21A9\uFE0F  Return to Main Menu"))
         choice = prompt()
         if choice == "0":
             return
-        if choice == "12":
-            _protocol_action("x-ui", "install"); pause()
-        elif choice == "13":
-            _protocol_action("x-ui", "uninstall"); pause()
         elif choice.isdigit() and int(choice) in by_num:
             _num, _emoji, _label, name, verb = by_num[int(choice)]
             if verb == "manage":
@@ -541,25 +617,28 @@ def protocol_menu():
             print(c("red", "Invalid option"))
 
 def dt_proxy_menu():
+    """Main menu [13], 404-style numbering 1/2/3/0."""
     while True:
         header()
         print()
-        section("🌐 DT PROXY MANAGER")
         row = next(r for r in protocols.status() if r["name"] == "dt-proxy")
-        print("Status: %s  Port: %s" % ("Active" if row["active"] else "Inactive", row["ports"]))
-        print(item(1, "Install DT Proxy"))
-        print(item(2, "Uninstall DT Proxy"))
-        print(item(3, "DT Proxy Info"))
-        print(item(0, "↩️  Return to Main Menu"))
+        state = ("Active" if row["active"] else
+                 "Inactive" if row["installed"] else "Not Installed")
+        section("\U0001F680 DT Proxy Management (%s)" % state)
+        print("Port: %s" % row["ports"])
+        print(item(1, "\U0001F680 Install DT Proxy (Port 8080)"))
+        print(item(2, "\u25B6\uFE0F DT Proxy Info / Status"))
+        print(item(3, "\U0001F5D1\uFE0F Uninstall DT Proxy"))
+        print(item(0, "\u21A9\uFE0F  Return to Main Menu"))
         choice = prompt()
         if choice == "0":
             return
         elif choice == "1":
             _protocol_action("dt-proxy", "install"); pause()
         elif choice == "2":
-            _protocol_action("dt-proxy", "uninstall"); pause()
-        elif choice == "3":
             print(protocols.info("dt-proxy")); pause()
+        elif choice == "3":
+            _protocol_action("dt-proxy", "uninstall"); pause()
         else:
             print(c("red", "Invalid option"))
 

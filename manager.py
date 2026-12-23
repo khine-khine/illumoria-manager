@@ -11,8 +11,9 @@ def usage():
     print("       menu del-user USER | lock-user USER | unlock-user USER")
     print("       menu renew-user USER DAYS")
     print("       menu proto-status")
-    print("       menu proto-install NAME | proto-uninstall NAME | proto-info NAME")
+    print("       menu proto-install NAME [MODE] | proto-uninstall NAME | proto-info NAME")
     print("       names: " + " ".join(r[0] for r in protocols.PROTOCOLS))
+    print("       MODE: ws-proxy ws|wss|both, openvpn udp|tcp|both, hcr tls|plain")
     print("       menu --cron-check")
     print("       menu traffic | traffic-live | speedtest | online | sysinfo | services")
     print("       menu kick USER")
@@ -61,16 +62,25 @@ def main(argv):
         print(users.renew_user(args[0], int(args[1]))[1])
     elif cmd == "proto-status":
         for r in protocols.status():
+            state = ("Active" if r["active"] else
+                     "Inactive" if r["installed"] else "Not Installed")
             print("%-12s %-38s %-16s %s%s" % (
-                r["name"], r["label"], r["ports"],
-                "Active" if r["active"] else "Inactive",
+                r["name"], r["label"], r["ports"], state,
                 " (placeholder)" if r["placeholder"] else ""))
     elif cmd in ("proto-install", "proto-uninstall", "proto-info") and args:
         try:
-            fn = {"proto-install": protocols.install,
-                  "proto-uninstall": protocols.uninstall,
-                  "proto-info": protocols.info}[cmd]
-            print(fn(args[0]))
+            if cmd == "proto-install":
+                opts = {}
+                if len(args) > 1:
+                    if args[0] in ("ws-proxy", "openvpn"):
+                        opts["mode"] = args[1]
+                    elif args[0] == "hcr":
+                        opts["tls"] = args[1] != "plain"
+                print(protocols.install(args[0], **opts))
+            elif cmd == "proto-uninstall":
+                print(protocols.uninstall(args[0]))
+            else:
+                print(protocols.info(args[0]))
         except Exception as e:
             print("ERROR: %s" % e); return 1
 
