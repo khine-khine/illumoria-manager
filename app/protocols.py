@@ -25,7 +25,7 @@ def _configured_domain():
     except Exception:
         return None
 DOMAIN = (os.environ.get("ILLUMORIA_DOMAIN") or _configured_domain()
-          or "bgtest.illumoria.my.id")
+          or "localhost")
 NS_DOMAIN = os.environ.get("ILLUMORIA_NS_DOMAIN", "dns." + DOMAIN)
 
 # name -> (label, ports display, check port, check proto, unit or None)
@@ -60,7 +60,9 @@ def run(cmd, check=True, **kw):
 # Debian package name -> RHEL/Alma equivalent (Phase 4 dnf support)
 DNF_MAP = {"stunnel4": "stunnel", "golang-go": "golang",
            "build-essential": "gcc gcc-c++ make", "cron": "cronie",
-           "openssh-server": "openssh-server", "easy-rsa": "easy-rsa"}
+           "openssh-server": "openssh-server", "easy-rsa": "easy-rsa",
+           "iproute2": "iproute", "procps": "procps-ng",
+           "ca-certificates": "ca-certificates"}
 
 def is_dnf():
     return os.path.exists("/etc/redhat-release") and \
@@ -180,6 +182,59 @@ def hcr_tls():
     """True unless HCR was installed with TLS off."""
     return _read_marker("hcr/mode", "tls") != "plain"
 
+# ------------------------------------------- configurable ports (gap audit)
+def _port_marker(relpath, default):
+    try:
+        p = int(_read_marker(relpath, str(default)))
+        return p if 1 <= p <= 65535 else default
+    except (TypeError, ValueError):
+        return default
+
+def ssl_port():
+    return _port_marker("ssl-tunnel/port", 444)
+
+def ws_port():
+    return _port_marker("ws-proxy/ws-port", 80)
+
+def wss_port():
+    return _port_marker("ws-proxy/wss-port", 8443)
+
+def nginx_port():
+    return _port_marker("nginx/port", 8880)
+
+def hcr_port():
+    return _port_marker("hcr/port", 8445)
+
+def dnstt_backend_port():
+    return _port_marker("dnstt/backend-port", 22)
+
+def dnstt_ns_domain():
+    return _read_marker("dnstt/ns-domain", NS_DOMAIN) or NS_DOMAIN
+
+def openvpn_udp_port():
+    return _port_marker("openvpn/udp-port", 1194)
+
+def openvpn_tcp_port():
+    return _port_marker("openvpn/tcp-port", 7505)
+
+def psiphon_ossh_port():
+    return _port_marker("psiphon/ossh-port", 8444)
+
+def _check_port(port, label="port"):
+    port = int(port)
+    if not (1 <= port <= 65535):
+        raise ValueError("%s must be 1-65535" % label)
+    return port
+
+def service_action(unit_name, action):
+    """start/stop/restart a unit, return honest resulting state."""
+    if action not in ("start", "stop", "restart"):
+        raise ValueError("action must be start|stop|restart")
+    run(["systemctl", action, unit_name], check=False)
+    return "%s %s -> %s" % (unit_name, action,
+                            "active" if service_active(unit_name)
+                            else "inactive")
+
 # ---------------------------------------------------------------- panels
 def panel_kind():
     """Which panel is installed: 'x-ui', '3x-ui' or None.
@@ -257,6 +312,16 @@ def installed(name):
                  "psiphon": "/usr/local/bin/psiphond"}
     return name in artifacts and os.path.exists(artifacts[name])
 
+def _dynamic_ports(name, pdisp):
+    return {
+        "ssl-tunnel": "%d/tcp" % ssl_port(),
+        "ws-proxy": "%d,%d/tcp" % (ws_port(), wss_port()),
+        "nginx": "%d/tcp" % nginx_port(),
+        "hcr": "%d/tcp" % hcr_port(),
+        "psiphon": "%d/tcp" % psiphon_ossh_port(),
+        "openvpn": "%d/udp,%d/tcp" % (openvpn_udp_port(), openvpn_tcp_port()),
+    }.get(name, pdisp)
+
 def status():
     rows = []
     kind = panel_kind()
@@ -279,6 +344,7 @@ def status():
                      (udp_up or tcp_up)
         else:
             active = service_active(svc) if svc else False
+        pdisp = _dynamic_ports(name, pdisp)
         rows.append({"name": name, "label": label, "ports": pdisp,
                      "active": bool(active), "installed": installed(name),
                      "placeholder": name in PLACEHOLDERS})
@@ -293,19 +359,23 @@ def _verify_targets(name):
     if name == "ws-proxy":
         mode, out = ws_mode(), []
         if mode in ("ws", "both"):
-            out.append(("illumoria-ws-proxy", 80, "tcp"))
+            out.append(("illumoria-ws-proxy", ws_port(), "tcp"))
         if mode in ("wss", "both"):
-            out.append(("illumoria-wss-proxy", 8443, "tcp"))
+            out.append(("illumoria-wss-proxy", wss_port(), "tcp"))
         return out
     if name == "openvpn":
         mode, out = openvpn_mode(), []
         if mode in ("udp", "both"):
-            out.append(("illumoria-openvpn-udp", 1194, "udp"))
+            out.append(("illumoria-openvpn-udp", openvpn_udp_port(), "udp"))
         if mode in ("tcp", "both"):
-            out.append(("illumoria-openvpn-tcp", 7505, "tcp"))
+            out.append(("illumoria-openvpn-tcp", openvpn_tcp_port(), "tcp"))
         return out
+    dyn = {"ssl-tunnel": ssl_port(), "nginx": nginx_port(),
+           "hcr": hcr_port(), "psiphon": psiphon_ossh_port()}
     row = next((r for r in PROTOCOLS if r[0] == name), None)
-    return [(row[5], row[3], row[4])] if row else []
+    if not row:
+        return []
+    return [(row[5], dyn.get(name, row[3]), row[4])]
 
 def _log_tail(unit_name, lines=12):
     try:
@@ -470,6 +540,62 @@ def selfsigned_cert(name):
         os.chmod(key, 0o600)
     return cert, key
 
+# --------------------------------------- shared passwords / DNAT (gap audit)
+def _shared_pw_path(magic):
+    return os.path.join(BASE, "shared-%s.sha256" % magic)
+
+def set_shared_passwords(magic, passwords):
+    """Store sha256 hashes only; relay accepts user 'zi'/'shared'."""
+    import hashlib
+    path = _shared_pw_path(magic)
+    if not passwords:
+        if os.path.exists(path):
+            os.remove(path)
+        return "shared password: off (SSH account auth only)"
+    os.makedirs(BASE, exist_ok=True)
+    with open(path, "w") as f:
+        for pw in passwords:
+            f.write(hashlib.sha256(pw.encode()).hexdigest() + "\n")
+    os.chmod(path, 0o600)
+    return "shared password(s): %d set (hash only stored)" % len(passwords)
+
+def _dnat_ranges(exclude, lo=1, hi=65535):
+    ranges, start = [], lo
+    for p in sorted(set(exclude)):
+        if lo <= p <= hi:
+            if start <= p - 1:
+                ranges.append((start, p - 1))
+            start = max(start, p + 1)
+    if start <= hi:
+        ranges.append((start, hi))
+    return ranges
+
+def dnat_apply(tag, target_port, exclude, lo=1, hi=65535):
+    """Optional 404-style UDP DNAT into a relay port. Opt-in only:
+    it shadows other UDP services in the range."""
+    iface = _default_iface()
+    added = 0
+    for a, b in _dnat_ranges(exclude, lo, hi):
+        spec = ["-t", "nat", "-A", "PREROUTING", "-i", iface, "-p", "udp",
+                "--dport", "%d:%d" % (a, b), "-m", "comment",
+                "--comment", "illumoria-dnat:" + tag,
+                "-j", "DNAT", "--to-destination", ":%d" % target_port]
+        if _iptables(spec).returncode == 0:
+            added += 1
+    return added
+
+def dnat_remove(tag):
+    removed = 0
+    out = _iptables(["-t", "nat", "-S", "PREROUTING"]).stdout
+    for line in out.splitlines():
+        if "illumoria-dnat:" + tag in line and line.startswith("-A "):
+            spec = ["-t", "nat", "-D"] + line[3:].split()
+            # comment value may be quoted in -S output; strip quotes
+            spec = [x.strip('"') for x in spec]
+            if _iptables(spec).returncode == 0:
+                removed += 1
+    return removed
+
 # ---------------------------------------------------------------- badvpn
 def install_badvpn():
     binary = "/usr/local/bin/badvpn-udpgw"
@@ -497,20 +623,30 @@ def uninstall_badvpn():
     return "BadVPN removed"
 
 # ------------------------------------------------------------- udp relay
-def install_udp_custom():
+def install_udp_custom(passwords=None, dnat=False):
     unit("illumoria-udp-relay", "Illumoria UDP-SSH relay",
          "/usr/bin/python3 %s/servers/udp_relay.py 36712" % OPT)
-    return ("UDP relay on 36712/udp, auth handshake "
-            "'ILLU-UDP1 <user> <pass>'. NOTE: ePro UDP Custom is a closed "
-            "Hysteria-1 binary with no published spec; HTTP Custom UDP "
-            "Custom mode will NOT connect. Own client/settings in README.")
+    msg = ("UDP relay on 36712/udp, auth handshake "
+           "'ILLU-UDP1 <user> <pass>'. NOTE: ePro UDP Custom is a closed "
+           "Hysteria-1 binary with no published spec; HTTP Custom UDP "
+           "Custom mode will NOT connect. Own client/settings in README.")
+    if passwords is not None:
+        msg += "\n" + set_shared_passwords("ILLU-UDP1", passwords)
+    dnat_remove("udp-custom")
+    if dnat:
+        n = dnat_apply("udp-custom", 36712,
+                       exclude=[53, 1194, 5667, 36712, openvpn_udp_port()])
+        msg += ("\nDNAT ON: %d rule(s), all UDP except 53/%d/5667/36712 "
+                "-> 36712 (shadows other UDP services)" % (n, openvpn_udp_port()))
+    return msg
 
 def uninstall_udp_custom():
     remove_unit("illumoria-udp-relay")
-    return "UDP relay removed"
+    n = dnat_remove("udp-custom")
+    return "UDP relay removed, %d DNAT rule(s) removed" % n
 
 # ------------------------------------------------------------- ssl tunnel
-def install_ssl_tunnel():
+def install_ssl_tunnel(port=None):
     apt_install("stunnel4")
     cert, key = tls_cert("ssl-tunnel")
     d = os.path.join(BASE, "ssl-tunnel")
@@ -519,24 +655,27 @@ def install_ssl_tunnel():
         out.write(open(cert).read())
         out.write(open(key).read())
     os.chmod(combined, 0o600)
+    port = _check_port(port or ssl_port(), "SSL tunnel port")
+    _write_marker("ssl-tunnel/port", str(port))
     conf = os.path.join(d, "stunnel.conf")
     write(conf, """foreground = yes
 pid =
 [ssh-ssl]
-accept = 0.0.0.0:444
+accept = 0.0.0.0:%d
 connect = 127.0.0.1:22
 cert = %s
-""" % combined)
+""" % (port, combined))
+    stunnel_bin = shutil.which("stunnel") or shutil.which("stunnel4") or "/usr/bin/stunnel"
     unit("illumoria-ssl-tunnel", "Illumoria SSL tunnel (stunnel -> SSH)",
-         "/usr/bin/stunnel %s" % conf)
-    return "SSL Tunnel on 444/tcp -> SSH 22 (%s cert CN=%s)" % ("Let's Encrypt" if le_cert() else "self-signed", DOMAIN)
+         "%s %s" % (stunnel_bin, conf))
+    return "SSL Tunnel on %d/tcp -> SSH 22 (%s cert CN=%s)" % (port, "Let's Encrypt" if le_cert() else "self-signed", DOMAIN)
 
 def uninstall_ssl_tunnel():
     remove_unit("illumoria-ssl-tunnel")
     return "SSL Tunnel removed (cert kept in %s/ssl-tunnel)" % BASE
 
 # ----------------------------------------------------------------- dnstt
-def install_dnstt():
+def install_dnstt(backend_port=None, ns_domain=None):
     binary = "/usr/local/bin/dnstt-server"
     if not os.path.exists(binary):
         apt_install("golang-go", "git")
@@ -557,11 +696,19 @@ def install_dnstt():
     if not os.path.exists(priv):
         run([binary, "-gen-key", "-privkey-file", priv, "-pubkey-file", pub])
         os.chmod(priv, 0o600)
+    backend_port = _check_port(backend_port or dnstt_backend_port(),
+                               "DNSTT backend port")
+    ns_domain = (ns_domain or dnstt_ns_domain()).strip().lower()
+    _write_marker("dnstt/backend-port", str(backend_port))
+    _write_marker("dnstt/ns-domain", ns_domain)
     unit("illumoria-dnstt", "Illumoria DNSTT SlowDNS",
-         "%s -udp 0.0.0.0:53 -privkey-file %s %s 127.0.0.1:22"
-         % (binary, priv, NS_DOMAIN))
+         "%s -udp 0.0.0.0:53 -privkey-file %s %s 127.0.0.1:%d"
+         % (binary, priv, ns_domain, backend_port))
     pubkey = open(pub).read().strip()
-    return ("DNSTT on 53/udp, NS domain %s, pubkey %s" % (NS_DOMAIN, pubkey))
+    return ("DNSTT on 53/udp -> 127.0.0.1:%d, NS domain %s, pubkey %s. "
+            "DNS: NS record %s must point to this server (menu [16] "
+            "CloudFlare setup creates it with your own token)."
+            % (backend_port, ns_domain, pubkey, ns_domain))
 
 def uninstall_dnstt():
     remove_unit("illumoria-dnstt")
@@ -574,28 +721,32 @@ def dnstt_pubkey():
     return open(p).read().strip() if os.path.exists(p) else None
 
 # --------------------------------------------------------------- ws proxy
-def install_ws_proxy(mode="both"):
+def install_ws_proxy(mode="both", ws_port_=None, wss_port_=None):
     """404-style version/mode select, own implementation: WS 80 plain,
     WSS 8443 TLS, or both (default)."""
     if mode not in ("ws", "wss", "both"):
         raise ValueError("ws mode must be ws|wss|both")
     cert, key = tls_cert("ws-proxy")
+    wp = _check_port(ws_port_ or ws_port(), "WS port")
+    sp = _check_port(wss_port_ or wss_port(), "WSS port")
+    _write_marker("ws-proxy/ws-port", str(wp))
+    _write_marker("ws-proxy/wss-port", str(sp))
     if mode in ("ws", "both"):
-        unit("illumoria-ws-proxy", "Illumoria WebSocket proxy (WS 80)",
-             "/usr/bin/python3 %s/servers/ws_proxy.py 80" % OPT)
+        unit("illumoria-ws-proxy", "Illumoria WebSocket proxy (WS)",
+             "/usr/bin/python3 %s/servers/ws_proxy.py %d" % (OPT, wp))
     else:
         remove_unit("illumoria-ws-proxy")
     if mode in ("wss", "both"):
-        unit("illumoria-wss-proxy", "Illumoria WebSocket proxy (WSS 8443)",
-             "/usr/bin/python3 %s/servers/ws_proxy.py 8443 %s %s" % (OPT, cert, key))
+        unit("illumoria-wss-proxy", "Illumoria WebSocket proxy (WSS)",
+             "/usr/bin/python3 %s/servers/ws_proxy.py %d %s %s" % (OPT, sp, cert, key))
     else:
         remove_unit("illumoria-wss-proxy")
     _write_marker("ws-proxy/mode", mode)
-    what = {"ws": "WS proxy on 80/tcp",
-            "wss": "WSS proxy on 8443/tcp (%s)"
-                   % ("Let's Encrypt" if le_cert() else "self-signed"),
-            "both": "WS proxy on 80/tcp, WSS on 8443/tcp (%s)"
-                    % ("Let's Encrypt" if le_cert() else "self-signed")}[mode]
+    cert_s = "Let's Encrypt" if le_cert() else "self-signed"
+    what = {"ws": "WS proxy on %d/tcp" % wp,
+            "wss": "WSS proxy on %d/tcp (%s)" % (sp, cert_s),
+            "both": "WS proxy on %d/tcp, WSS on %d/tcp (%s)"
+                    % (wp, sp, cert_s)}[mode]
     return what + " -> SSH 22"
 
 def uninstall_ws_proxy():
@@ -630,7 +781,7 @@ def nginx_grpc_supported():
     except Exception:
         return False
 
-def nginx_config():
+def nginx_config(port=None):
     ports = nginx_forward_ports()
     allow = "|".join(str(p) for p in ports)
     grpc = ""
@@ -652,11 +803,11 @@ def nginx_config():
     }
 """
     return """server {
-    listen 8880;
+    listen %d;
     server_name %s;
     # Default: WebSocket upgrade reverse-proxy to WS proxy :80.
     location / {
-        proxy_pass http://127.0.0.1:80;
+        proxy_pass http://127.0.0.1:%d;
         proxy_http_version 1.1;
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection "upgrade";
@@ -682,12 +833,14 @@ def nginx_config():
         proxy_buffering off;
     }
 %s}
-""" % (DOMAIN, ", ".join(str(p) for p in ports), BASE, allow, grpc,
-       grpc_location)
+""" % (port or nginx_port(), DOMAIN, ws_port(),
+       ", ".join(str(p) for p in ports), BASE, allow, grpc, grpc_location)
 
-def install_nginx():
+def install_nginx(port=None):
     apt_install("nginx")
-    conf = nginx_config()
+    port = _check_port(port or nginx_port(), "Nginx port")
+    _write_marker("nginx/port", str(port))
+    conf = nginx_config(port)
     grpc_note = " + gRPC" if nginx_grpc_supported() else " (no gRPC module)"
     fwd_note = ("dynamic /<port>/ forward allowlist %s%s"
                 % (",".join(str(p) for p in nginx_forward_ports()), grpc_note))
@@ -696,8 +849,8 @@ def install_nginx():
         run(["nginx", "-t"])
         run(["systemctl", "enable", "--now", "nginx"])
         run(["systemctl", "restart", "nginx"])
-        return ("Nginx on 8880/tcp (RHEL conf.d) WS reverse-proxy to :80, "
-                + fwd_note)
+        return ("Nginx on %d/tcp (RHEL conf.d) WS reverse-proxy to :%d, "
+                % (port, ws_port()) + fwd_note)
     write("/etc/nginx/sites-available/illumoria", conf)
     link = "/etc/nginx/sites-enabled/illumoria"
     if not os.path.lexists(link):
@@ -709,8 +862,8 @@ def install_nginx():
     run(["nginx", "-t"])
     run(["systemctl", "enable", "--now", "nginx"])
     run(["systemctl", "restart", "nginx"])
-    return ("Nginx on 8880/tcp WS reverse-proxy to :80 (install ws-proxy "
-            "too), " + fwd_note)
+    return ("Nginx on %d/tcp WS reverse-proxy to :%d (install ws-proxy "
+            "too), " % (port, ws_port()) + fwd_note)
 
 def uninstall_nginx():
     run(["systemctl", "disable", "--now", "nginx"], check=False)
@@ -728,7 +881,7 @@ def _default_iface():
                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True).stdout.split()
     return out[out.index("dev") + 1] if "dev" in out else "eth0"
 
-def install_openvpn(mode="both"):
+def install_openvpn(mode="both", udp_port=None, tcp_port=None):
     """404-style protocol choice: udp | tcp | both (default both,
     the pre-Phase-B behaviour)."""
     if mode not in ("udp", "tcp", "both"):
@@ -740,7 +893,10 @@ def install_openvpn(mode="both"):
     if not os.path.exists(os.path.join(pki, "issued", "server.crt")):
         env = dict(os.environ, EASYRSA_PKI=pki, EASYRSA_BATCH="1",
                    EASYRSA_REQ_CN="illumoria-ca")
-        easyrsa = "/usr/share/easy-rsa/easyrsa"
+        easyrsa = next((p for p in ("/usr/share/easy-rsa/easyrsa",
+                                    "/usr/share/easy-rsa/3/easyrsa",
+                                    "/usr/bin/easyrsa")
+                        if os.path.exists(p)), "/usr/share/easy-rsa/easyrsa")
         run([easyrsa, "init-pki"], env=env, cwd=d)
         run([easyrsa, "build-ca", "nopass"], env=env, cwd=d)
         run([easyrsa, "gen-req", "server", "nopass"], env=env, cwd=d)
@@ -772,12 +928,16 @@ username-as-common-name
 duplicate-cn
 script-security 2
 """ % {"pki": pki, "plugin": plugin}
+    udp_port = _check_port(udp_port or openvpn_udp_port(), "OpenVPN UDP port")
+    tcp_port = _check_port(tcp_port or openvpn_tcp_port(), "OpenVPN TCP port")
+    _write_marker("openvpn/udp-port", str(udp_port))
+    _write_marker("openvpn/tcp-port", str(tcp_port))
     write(os.path.join(d, "server-udp.conf"),
-          "port 1194\nproto udp\n" + common +
+          "port %d\nproto udp\n" % udp_port + common +
           "status %s/openvpn-udp-status.log 5\nstatus-version 2\n"
           "management 127.0.0.1 7506\n" % d)
     write(os.path.join(d, "server-tcp.conf"),
-          "port 7505\nproto tcp-server\n" + common.replace(
+          "port %d\nproto tcp-server\n" % tcp_port + common.replace(
               "10.8.0.0", "10.9.0.0") +
           "status %s/openvpn-tcp-status.log 5\nstatus-version 2\n"
           "management 127.0.0.1 7507\n" % d)
@@ -811,19 +971,19 @@ WantedBy=multi-user.target
     run(["systemctl", "daemon-reload"])
     run(["systemctl", "enable", "--now", "illumoria-ovpn-nat"])
     if mode in ("udp", "both"):
-        unit("illumoria-openvpn-udp", "Illumoria OpenVPN UDP 1194",
-             "/usr/sbin/openvpn --config %s/server-udp.conf" % d)
+        unit("illumoria-openvpn-udp", "Illumoria OpenVPN UDP",
+             "%s --config %s/server-udp.conf" % (shutil.which("openvpn") or "/usr/sbin/openvpn", d))
     else:
         remove_unit("illumoria-openvpn-udp")
     if mode in ("tcp", "both"):
-        unit("illumoria-openvpn-tcp", "Illumoria OpenVPN TCP 7505",
-             "/usr/sbin/openvpn --config %s/server-tcp.conf" % d)
+        unit("illumoria-openvpn-tcp", "Illumoria OpenVPN TCP",
+             "%s --config %s/server-tcp.conf" % (shutil.which("openvpn") or "/usr/sbin/openvpn", d))
     else:
         remove_unit("illumoria-openvpn-tcp")
     _write_marker("openvpn/mode", mode)
     # Client .ovpn files (username/password auth, CA embedded).
     ca = open(os.path.join(pki, "ca.crt")).read()
-    for proto, port in (("udp", 1194), ("tcp", 7505)):
+    for proto, port in (("udp", udp_port), ("tcp", tcp_port)):
         write(os.path.join(d, "client-%s.ovpn" % proto), """client
 dev tun
 proto %s
@@ -838,8 +998,9 @@ verb 3
 <ca>
 %s</ca>
 """ % ("udp" if proto == "udp" else "tcp-client", DOMAIN, port, ca))
-    what = {"udp": "OpenVPN UDP 1194", "tcp": "OpenVPN TCP 7505",
-            "both": "OpenVPN UDP 1194 + TCP 7505"}[mode]
+    what = {"udp": "OpenVPN UDP %d" % udp_port,
+            "tcp": "OpenVPN TCP %d" % tcp_port,
+            "both": "OpenVPN UDP %d + TCP %d" % (udp_port, tcp_port)}[mode]
     return ("%s, PAM username/password auth, client files "
             "%s/client-udp.ovpn + client-tcp.ovpn" % (what, d))
 
@@ -878,31 +1039,41 @@ def _panel_creds(name):
           % (port, path, user, password), 0o600)
     return env_path, port, path, user, password
 
-def _install_panel(name):
+def _install_panel(name, version=None):
     import json, urllib.request
     conflict = panel_conflict(name)
     if conflict:
         raise RuntimeError(conflict)
     if not os.path.exists("/usr/local/x-ui/x-ui"):
+        import platform
+        arch = {"x86_64": "amd64", "aarch64": "arm64",
+                "arm64": "arm64"}.get(platform.machine(), "amd64")
+        if version and version != "latest":
+            tag = version if version.startswith("v") else "v" + version
+            url = ("https://api.github.com/repos/%s/releases/tags/%s"
+                   % (_PANEL_REPOS[name], tag))
+        else:
+            url = ("https://api.github.com/repos/%s/releases/latest"
+                   % _PANEL_REPOS[name])
         req = urllib.request.Request(
-            "https://api.github.com/repos/%s/releases/latest"
-            % _PANEL_REPOS[name],
-            headers={"User-Agent": "illumoria-manager"})
+            url, headers={"User-Agent": "illumoria-manager"})
         with urllib.request.urlopen(req, timeout=30) as r:
             rel = json.load(r)
         tag = rel["tag_name"]
         asset = next((a["browser_download_url"] for a in rel.get("assets", [])
-                      if "linux-amd64" in a["name"]
+                      if ("linux-" + arch) in a["name"]
                       and a["name"].endswith(".tar.gz")), None)
         if not asset:
-            raise RuntimeError("FAILED: no linux-amd64 tarball in %s "
-                               "release %s" % (_PANEL_REPOS[name], tag))
+            raise RuntimeError("FAILED: no linux-%s tarball in %s "
+                               "release %s" % (arch, _PANEL_REPOS[name], tag))
         tarball = "/tmp/x-ui.tar.gz"
         run(["curl", "-fL", "-o", tarball, asset])
         run(["tar", "-xzf", tarball, "-C", "/usr/local/"])
         os.remove(tarball)
-        run(["chmod", "+x", "/usr/local/x-ui/x-ui",
-             "/usr/local/x-ui/bin/xray-linux-amd64"], check=False)
+        run(["chmod", "+x", "/usr/local/x-ui/x-ui"], check=False)
+        for f in os.listdir("/usr/local/x-ui/bin"):
+            if f.startswith("xray-linux-"):
+                run(["chmod", "+x", "/usr/local/x-ui/bin/" + f], check=False)
     env_path, port, path, user, password = _panel_creds(name)
     r = subprocess.run(["/usr/local/x-ui/x-ui", "setting", "-port", port,
                         "-username", user, "-password", password,
@@ -919,11 +1090,11 @@ def _install_panel(name):
             "cat it on the server)"
             % (_PANEL_LABELS[name], port, path, env_path))
 
-def install_xui_panel():
-    return _install_panel("x-ui")
+def install_xui_panel(version=None):
+    return _install_panel("x-ui", version)
 
-def install_3xui():
-    return _install_panel("3x-ui")
+def install_3xui(version=None):
+    return _install_panel("3x-ui", version)
 
 def _uninstall_panel(name):
     if panel_kind() != name:
@@ -950,33 +1121,45 @@ def uninstall_3xui():
     return _uninstall_panel("3x-ui")
 
 # ------------------------------------------------- zivpn / hcr / psiphon
-def install_zivpn():
+def install_zivpn(passwords=None, dnat=False):
     unit("illumoria-zivpn", "Illumoria ZiVPN-equivalent UDP tunnel",
          "/usr/bin/python3 %s/servers/udp_relay.py 5667 ILLU-ZI1" % OPT)
-    return ("ZiVPN-equivalent UDP tunnel on 5667/udp, auth handshake "
-            "'ILLU-ZI1 <user> <pass>' -> SSH. Official ZiVPN app will NOT "
-            "connect (closed Hysteria-1-derived protocol, no public spec).")
+    msg = ("ZiVPN-equivalent UDP tunnel on 5667/udp, auth handshake "
+           "'ILLU-ZI1 <user> <pass>' -> SSH. Official ZiVPN app will NOT "
+           "connect (closed Hysteria-1-derived protocol, no public spec).")
+    if passwords is not None:
+        msg += "\n" + set_shared_passwords("ILLU-ZI1", passwords)
+        if passwords:
+            msg += " (handshake user 'zi' + shared password)"
+    dnat_remove("zivpn")
+    if dnat:
+        n = dnat_apply("zivpn", 5667, exclude=[5667], lo=6000, hi=19999)
+        msg += "\nDNAT ON: %d rule(s), UDP 6000-19999 -> 5667" % n
+    return msg
 
 def uninstall_zivpn():
     remove_unit("illumoria-zivpn")
-    return "ZiVPN-equivalent removed"
+    n = dnat_remove("zivpn")
+    return "ZiVPN-equivalent removed, %d DNAT rule(s) removed" % n
 
-def install_hcr(tls=True):
+def install_hcr(tls=True, port=None):
     """404-style TLS on/off (404 default off on 8080; ours stays on
     8445 because DT Proxy uses 8080, TLS on by default)."""
+    port = _check_port(port or hcr_port(), "HCR port")
+    _write_marker("hcr/port", str(port))
     if tls:
         cert, key = tls_cert("hcr")
         unit("illumoria-hcr", "Illumoria HCR-equivalent TLS tunnel",
-             "/usr/bin/python3 %s/servers/hcr_tls.py 8445 %s %s" % (OPT, cert, key))
+             "/usr/bin/python3 %s/servers/hcr_tls.py %d %s %s" % (OPT, port, cert, key))
         _write_marker("hcr/mode", "tls")
-        return ("HCR-equivalent TLS tunnel on 8445/tcp -> SSH 22 (%s cert, SNI %s). "
+        return ("HCR-equivalent TLS tunnel on %d/tcp -> SSH 22 (%s cert, SNI %s). "
                 "Official HCR clients will NOT connect (proprietary framed "
                 "protocol, no public spec); use SSH+SSL/stunnel mode."
-                % ("Let's Encrypt" if le_cert() else "self-signed", DOMAIN))
+                % (port, "Let's Encrypt" if le_cert() else "self-signed", DOMAIN))
     unit("illumoria-hcr", "Illumoria HCR-equivalent plain tunnel",
-         "/usr/bin/python3 %s/servers/hcr_tls.py 8445 none none" % OPT)
+         "/usr/bin/python3 %s/servers/hcr_tls.py %d none none" % (OPT, port))
     _write_marker("hcr/mode", "plain")
-    return ("HCR-equivalent plain (no TLS) tunnel on 8445/tcp -> SSH 22. "
+    return ("HCR-equivalent plain (no TLS) tunnel on %d/tcp -> SSH 22. " % port +
             "Official HCR clients will NOT connect (proprietary framed "
             "protocol, no public spec); use SSH direct/payload mode.")
 
@@ -984,7 +1167,7 @@ def uninstall_hcr():
     remove_unit("illumoria-hcr")
     return "HCR-equivalent removed"
 
-def install_psiphon():
+def install_psiphon(ossh_port=None, ssh_port=0, quic_port=0, tls_port=0, location=None):
     """Real Psiphon: build psiphond from official open-source tunnel-core."""
     binary = "/usr/local/bin/psiphond"
     d = os.path.join(BASE, "psiphon")
@@ -1002,14 +1185,29 @@ def install_psiphon():
         shutil.rmtree(src, ignore_errors=True)
         shutil.rmtree("/tmp/gopath", ignore_errors=True)
         shutil.rmtree("/tmp/gocache", ignore_errors=True)
+    ossh_port = _check_port(ossh_port or psiphon_ossh_port(), "Psiphon OSSH port")
+    _write_marker("psiphon/ossh-port", str(ossh_port))
+    if location:
+        _write_marker("psiphon/location", location)
+    note = ""
     if not os.path.exists(os.path.join(d, "psiphond.config")):
         ip = subprocess.run(["curl", "-s", "--max-time", "10", "https://api.ipify.org"],
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True).stdout.strip()
-        run([binary, "-ipaddress", ip or "0.0.0.0", "-protocol", "OSSH:8444",
-             "-logFilename", os.path.join(d, "psiphond.log"), "generate"], cwd=d)
+        cmd = [binary, "-ipaddress", ip or "0.0.0.0",
+               "-protocol", "OSSH:%d" % ossh_port]
+        for proto, p in (("SSH", ssh_port), ("QUIC-OSSH", quic_port),
+                         ("TLS-OSSH", tls_port)):
+            if p:
+                cmd += ["-protocol", "%s:%d" % (proto, _check_port(p, proto + " port"))]
+        cmd += ["-logFilename", os.path.join(d, "psiphond.log"), "generate"]
+        run(cmd, cwd=d)
+    elif ossh_port != 8444:
+        note = (" NOTE: existing psiphond.config kept, so the running "
+                "OSSH port may differ; delete %s/psiphon config and "
+                "reinstall to change ports." % BASE)
     unit("illumoria-psiphon", "Illumoria Psiphon server (OSSH)",
          "%s run" % binary, extra="WorkingDirectory=%s\n" % d)
-    return ("Psiphon OSSH on 8444/tcp (official open-source psiphond). "
+    return ("Psiphon OSSH on %d/tcp (official open-source psiphond).%s " % (ossh_port, note) +
             "Client needs the server entry: cat %s/server-entry.dat into "
             "TargetServerEntry of a tunnel-core client config." % d)
 
@@ -1102,17 +1300,21 @@ def info(name):
              "Status: %s" % state,
              "Host: %s" % DOMAIN]
     if name == "dnstt":
-        lines.append("NS domain: " + NS_DOMAIN)
+        lines.append("NS domain: " + dnstt_ns_domain())
+        lines.append("Backend: 127.0.0.1:%d (%s)" % (
+            dnstt_backend_port(),
+            "SSH" if dnstt_backend_port() == 22 else "custom/V2Ray"))
         if dnstt_pubkey():
             lines.append("Pubkey: " + dnstt_pubkey())
         lines.append("SlowDNS client note: Myanmar carriers block DNS UDP "
                      "to 8.8.8.8 — use a DoH resolver (e.g. Google DoH) "
                      "in the client app.")
     if name == "ws-proxy":
-        lines.append("Mode: %s (ws=80 only, wss=8443 only, both=80+8443)"
-                     % ws_mode())
+        lines.append("Mode: %s (ws=%d only, wss=%d only, both)"
+                     % (ws_mode(), ws_port(), wss_port()))
     if name == "openvpn":
-        lines.append("Mode: %s (udp=1194, tcp=7505, both)" % openvpn_mode())
+        lines.append("Mode: %s (udp=%d, tcp=%d, both)"
+                     % (openvpn_mode(), openvpn_udp_port(), openvpn_tcp_port()))
         lines.append("Client files: %s/openvpn/client-udp.ovpn, client-tcp.ovpn" % BASE)
         lines.append("Auth: managed username/password")
     if name in PANELS:
@@ -1145,6 +1347,9 @@ def info(name):
                      "DTunnel-protocol mode will NOT connect)")
     if name == "psiphon":
         lines.append("Server entry: cat %s/psiphon/server-entry.dat" % BASE)
+        loc = _read_marker("psiphon/location")
+        if loc:
+            lines.append("Location (marker only): " + loc)
     if name in ("ssl-tunnel", "ws-proxy"):
         lines.append("Cert: %s" % ("Let's Encrypt" if le_cert() else "self-signed"))
     if name == "nginx":
@@ -1159,9 +1364,9 @@ def info(name):
                      % ("supported" if nginx_grpc_supported()
                         else "not supported by this nginx build"))
         lines.append("Payload (WS via nginx): GET / HTTP/1.1[crlf]Host: %s"
-                     "[crlf]Upgrade: websocket[crlf][crlf]  port 8880" % DOMAIN)
+                     "[crlf]Upgrade: websocket[crlf][crlf]  port %d" % (DOMAIN, nginx_port()))
         lines.append("Payload (SSH direct): GET /22/ HTTP/1.1[crlf]Host: %s"
-                     "[crlf]Upgrade: websocket[crlf][crlf]  port 8880" % DOMAIN)
+                     "[crlf]Upgrade: websocket[crlf][crlf]  port %d" % (DOMAIN, nginx_port()))
         lines.append("Payload (SSL tunnel): GET /444/ HTTP/1.1[crlf]Host: %s"
-                     "[crlf]Upgrade: websocket[crlf][crlf]  port 8880" % DOMAIN)
+                     "[crlf]Upgrade: websocket[crlf][crlf]  port %d" % (DOMAIN, nginx_port()))
     return "\n".join(lines)

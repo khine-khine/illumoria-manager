@@ -31,20 +31,22 @@ def main():
     except OSError:
         pass
     style = banner.get("style", "classic")
-    custom = banner.get("text", "")
+    custom = banner.get("text", "").replace("\\n", "\n").replace("\\\\", "\\")
     if style == "minimal":
-        print("ILLUMORIA SSH & VPN" + ((" | " + custom) if custom else ""))
+        print("ILLUMORIA SSH & VPN")
+        for line in custom.splitlines():
+            print(line)
     elif style == "boxed":
         print("+" + "-" * 50 + "+")
         print("|        ILLUMORIA SSH & VPN SERVICES         |")
-        if custom:
-            print("| " + custom[:48].ljust(48) + " |")
+        for line in custom.splitlines():
+            print("| " + line[:48].ljust(48) + " |")
         print("+" + "-" * 50 + "+")
     else:
         print("=" * 52)
         print("        ILLUMORIA SSH & VPN SERVICES")
-        if custom:
-            print("        " + custom[:44])
+        for line in custom.splitlines():
+            print("        " + line[:44])
         print("=" * 52)
     print(" User            : %s" % username)
     if data:

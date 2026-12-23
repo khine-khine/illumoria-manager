@@ -1,0 +1,165 @@
+"""Unit tests: OS detection/dry-run, menu cancel-safety, protocol
+markers/verify targets, DNAT ranges, nginx config, shared passwords,
+banner encoding. Run: python3 -m unittest discover -s tests -v"""
+import os, subprocess, sys, tempfile, unittest
+from unittest import mock
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+from app import menu, phase4, protocols
+
+
+def run_installer(os_release_text, *args):
+    with tempfile.NamedTemporaryFile("w", delete=False) as f:
+        f.write(os_release_text)
+        path = f.name
+    env = dict(os.environ, ILLUMORIA_OS_RELEASE=path)
+    try:
+        return subprocess.run(["bash", os.path.join(ROOT, "install.sh")]
+                              + list(args), stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT,
+                              universal_newlines=True, env=env, timeout=30)
+    finally:
+        os.unlink(path)
+
+
+class TestInstaller(unittest.TestCase):
+    def test_bash_syntax(self):
+        r = subprocess.run(["bash", "-n", os.path.join(ROOT, "install.sh")])
+        self.assertEqual(r.returncode, 0)
+
+    def test_os_detection(self):
+        cases = [
+            ('ID=ubuntu\nID_LIKE=debian\n', "debian", "apt-get"),
+            ('ID=debian\n', "debian", "apt-get"),
+            ('ID="almalinux"\nID_LIKE="rhel centos fedora"\n', "rhel", "dnf"),
+            ('ID="rocky"\nID_LIKE="rhel centos fedora"\n', "rhel", "dnf"),
+            ('ID="rhel"\nID_LIKE="fedora"\n', "rhel", "dnf"),
+        ]
+        for text, family, mgr in cases:
+            r = run_installer(text, "--dry-run")
+            self.assertEqual(r.returncode, 0, r.stdout)
+            self.assertIn("OS family      : " + family, r.stdout)
+            self.assertIn(mgr, r.stdout)
+            self.assertIn("DRY-RUN OK", r.stdout)
+
+    def test_unsupported_os(self):
+        r = run_installer('ID=arch\n', "--dry-run")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("unsupported OS", r.stdout)
+
+    def test_dry_run_domain_optional(self):
+        r = run_installer('ID=ubuntu\n', "--dry-run")
+        self.assertIn("server IP will be used", r.stdout)
+        r = run_installer('ID=ubuntu\n', "--dry-run", "--domain", "x.example.com")
+        self.assertIn("x.example.com", r.stdout)
+
+
+class TestMenuCancelSafety(unittest.TestCase):
+    def _opts(self, name, answers):
+        it = iter(answers)
+        def fake_ask(label, default=""):
+            v = next(it, "")
+            return v if v else default  # real ask(): blank = default
+        with mock.patch.object(menu, "ask", side_effect=fake_ask):
+            return menu._install_opts(name)
+
+    def test_cancel_everywhere(self):
+        for name in ("ws-proxy", "openvpn", "hcr", "ssl-tunnel", "dnstt",
+                     "udp-custom", "zivpn", "psiphon", "nginx",
+                     "x-ui", "3x-ui"):
+            self.assertIsNone(self._opts(name, ["0"]), name)
+
+    def test_defaults(self):
+        self.assertEqual(self._opts("ssl-tunnel", [""]), {"port": 444})
+        self.assertEqual(self._opts("hcr", ["", ""]),
+                         {"port": 8445, "tls": True})
+        self.assertEqual(self._opts("x-ui", [""]), {"version": "latest"})
+        opts = self._opts("dnstt", ["", "", ""])
+        self.assertEqual(opts["backend_port"], 22)
+        opts = self._opts("udp-custom", ["", ""])
+        self.assertEqual(opts, {"passwords": [], "dnat": False})
+
+    def test_invalid_port_cancels(self):
+        self.assertIsNone(self._opts("ssl-tunnel", ["99999"]))
+        self.assertIsNone(self._opts("ssl-tunnel", ["abc"]))
+
+
+class TestProtocols(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self._base = protocols.BASE
+        protocols.BASE = self.tmp
+
+    def tearDown(self):
+        protocols.BASE = self._base
+
+    def test_port_markers(self):
+        self.assertEqual(protocols.ssl_port(), 444)
+        protocols._write_marker("ssl-tunnel/port", "8443")
+        self.assertEqual(protocols.ssl_port(), 8443)
+        protocols._write_marker("ssl-tunnel/port", "junk")
+        self.assertEqual(protocols.ssl_port(), 444)
+        self.assertEqual(protocols._verify_targets("ssl-tunnel"),
+                         [("illumoria-ssl-tunnel", 444, "tcp")])
+
+    def test_dnat_ranges(self):
+        self.assertEqual(protocols._dnat_ranges([53, 1194, 5667, 36712]),
+                         [(1, 52), (54, 1193), (1195, 5666),
+                          (5668, 36711), (36713, 65535)])
+        self.assertEqual(protocols._dnat_ranges([5667], 6000, 19999),
+                         [(6000, 19999)])
+
+    def test_nginx_config(self):
+        conf = protocols.nginx_config(8880)
+        self.assertIn("listen 8880;", conf)
+        self.assertIn("403", conf)  # allowlist, not any-port
+        conf = protocols.nginx_config(9999)
+        self.assertIn("listen 9999;", conf)
+
+    def test_shared_passwords_hash_only(self):
+        msg = protocols.set_shared_passwords("ILLU-ZI1", ["secretpw"])
+        self.assertIn("1 set", msg)
+        content = open(os.path.join(self.tmp, "shared-ILLU-ZI1.sha256")).read()
+        self.assertNotIn("secretpw", content)
+        self.assertEqual(len(content.strip()), 64)
+        protocols.set_shared_passwords("ILLU-ZI1", [])
+        self.assertFalse(os.path.exists(
+            os.path.join(self.tmp, "shared-ILLU-ZI1.sha256")))
+
+    def test_panel_conflict(self):
+        with mock.patch.object(protocols, "panel_kind", return_value="3x-ui"):
+            self.assertIsNotNone(protocols.panel_conflict("x-ui"))
+            self.assertIsNone(protocols.panel_conflict("3x-ui"))
+            self.assertIsNone(protocols.panel_conflict("nginx"))
+
+    def test_disk_check(self):
+        with mock.patch.object(protocols, "disk_free_mb", return_value=10):
+            with self.assertRaises(RuntimeError):
+                protocols.check_disk("nginx")
+            with self.assertRaises(RuntimeError):
+                protocols.check_disk("3x-ui")
+        with mock.patch.object(protocols, "disk_free_mb", return_value=9999):
+            self.assertEqual(protocols.check_disk("nginx"), 9999)
+
+
+class TestBannerAndConfig(unittest.TestCase):
+    def test_banner_multiline_roundtrip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            public = os.path.join(tmp, "banner.txt")
+            with mock.patch.object(phase4, "BANNER_PUBLIC", public), \
+                 mock.patch.object(phase4.tools, "load_config",
+                                   return_value={"banner_style": "classic",
+                                                 "banner_text": ""}), \
+                 mock.patch.object(phase4.tools, "save_config",
+                                   side_effect=lambda cfg: cfg):
+                phase4.set_banner("boxed", "line one\nline=two \\ end")
+            raw = open(public).read()
+            text = [l[5:] for l in raw.splitlines()
+                    if l.startswith("text=")][0]
+            decoded = text.replace("\\n", "\n").replace("\\\\", "\\")
+            self.assertEqual(decoded, "line one\nline=two \\ end")
+
+
+if __name__ == "__main__":
+    unittest.main()

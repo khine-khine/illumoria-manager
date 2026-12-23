@@ -1,4 +1,4 @@
-import os, socket, subprocess, time
+import json, os, socket, subprocess, time
 from . import db, quota, users
 
 OVPN_DIR = "/etc/illumoria-manager/openvpn"
@@ -83,12 +83,47 @@ def kill_ovpn_sessions(sessions, keep=0):
                 killed += 1
     return killed
 
+UDP_USAGE = "/var/lib/illumoria-manager/udp-usage.json"
+UDP_LAST = "/etc/illumoria-manager/udp-usage-last.json"
+
+def sync_udp_usage(user):
+    """Merge UDP relay byte totals (both directions) into used_bytes."""
+    try:
+        totals = json.load(open(UDP_USAGE))
+    except Exception:
+        return user["used_bytes"]
+    try:
+        last_map = json.load(open(UDP_LAST))
+    except Exception:
+        last_map = {}
+    name = user["username"]
+    total = int(totals.get(name, 0))
+    last = int(last_map.get(name, 0))
+    if total == last:
+        return user["used_bytes"]
+    delta = total - last if total >= last else total
+    used = user["used_bytes"] + delta
+    db.update_user(name, used_bytes=used)
+    last_map[name] = total
+    try:
+        os.makedirs(os.path.dirname(UDP_LAST), exist_ok=True)
+        tmp = UDP_LAST + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(last_map, f)
+        os.replace(tmp, UDP_LAST)
+    except OSError:
+        pass
+    db.write_summary(name)
+    return used
+
 def cron_check(verbose=False):
     now = int(time.time())
     actions = []
     for u in db.list_users():
         name = u["username"]
         used = quota.sync_usage(u)
+        u = db.get_user(name) or u
+        used = sync_udp_usage(u)
         u = db.get_user(name) or u
         used, ovpn_sessions = sync_openvpn(u)
         # expiry / trial cleanup

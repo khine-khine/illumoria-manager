@@ -1,7 +1,7 @@
 import getpass, os, re, shutil, subprocess, sys, time, unicodedata
 from . import backup, db, phase4, protocols, quota, system, tools, users
 
-VERSION = "v0.7.0-404v1010"
+VERSION = "v0.8.0-gap-audit"
 # old color name -> theme role
 _ROLE = {"purple": "banner", "cyan": "title", "yellow": "accent",
          "green": "menu", "red": "error", "blue": "line", "dim": "dim"}
@@ -263,10 +263,36 @@ def bandwidth_flow():
 
 def banner_flow():
     print(phase4.banner_status())
+    cur = tools.load_config().get("banner_text", "")
+    if cur:
+        print("Current banner text preview:")
+        for line in cur.splitlines():
+            print("  | " + line)
     style = ask("Style classic/minimal/boxed (blank to cancel)", "")
     if not style:
         print("Cancelled."); return
-    text = ask("Custom banner text line", tools.load_config().get("banner_text", ""))
+    mode = ask("Banner text: [1] one line  [2] paste multiline  [0] cancel", "1")
+    if mode == "0":
+        print("Cancelled."); return
+    if mode == "2":
+        print("Paste banner lines, finish with a line containing only .")
+        lines = []
+        while True:
+            try:
+                line = input()
+            except (EOFError, KeyboardInterrupt):
+                break
+            if line.strip() == ".":
+                break
+            lines.append(line)
+        text = "\n".join(lines)
+    else:
+        text = ask("Custom banner text line", cur)
+    print("Preview:")
+    for line in (text or "").splitlines() or ["(empty)"]:
+        print("  | " + line)
+    if ask("Save banner? (y/n)", "y").lower() not in ("y", "yes"):
+        print("Cancelled."); return
     print(c("green", "✅ " + phase4.set_banner(style, text)))
 
 def cf_flow():
@@ -276,10 +302,15 @@ def cf_flow():
     if not domain:
         print("Cancelled."); return
     ip = ask("Server IP (blank = auto-detect)", "")
+    stored = os.path.exists(phase4.CF_TOKEN_PATH)
     try:
-        token = getpass.getpass("Cloudflare API token (hidden, stored root-only): ").strip()
+        token = getpass.getpass(
+            "Cloudflare API token (hidden%s): "
+            % (", blank = use stored token" if stored else ", stored root-only")).strip()
     except (EOFError, KeyboardInterrupt):
         print("Cancelled."); return
+    if not token and stored:
+        token = open(phase4.CF_TOKEN_PATH).read().strip()
     if not token:
         print("Cancelled."); return
     try:
@@ -350,6 +381,20 @@ def update_flow():
         print("(install.sh keeps DB/users/protocols; sshd restarts briefly)")
         return
     print("Git checkout: " + repo)
+    r = subprocess.run(["git", "-C", repo, "fetch", "--quiet"],
+                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                       universal_newlines=True)
+    if r.returncode == 0:
+        behind = subprocess.run(
+            ["git", "-C", repo, "rev-list", "--count", "HEAD..@{u}"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            universal_newlines=True).stdout.strip()
+        print("Update check: %s new commit(s) available" % (behind or "?"))
+        if behind == "0":
+            print(c("green", "✅ Already up to date (" + VERSION + ")"))
+            return
+    else:
+        print(c("yellow", "⚠️ Update check failed (offline/auth?) — pull may still work"))
     if ask("Type YES to git pull + reinstall (sshd restarts briefly)") != "YES":
         print("Cancelled."); return
     r = subprocess.run(["git", "-C", repo, "pull", "--ff-only"],
@@ -367,7 +412,7 @@ def update_flow():
             else "❌ install.sh failed"))
 
 CRON_PATH = "/etc/cron.d/illumoria-manager"
-CRON_BODY = ("*/5 * * * * root /usr/local/bin/menu --cron-check >> /var/log/illumoria-manager.log 2>&1\n"
+CRON_BODY = ("* * * * * root /usr/local/bin/menu --cron-check >> /var/log/illumoria-manager.log 2>&1\n"
              "@reboot root /usr/local/bin/menu --cron-check >> /var/log/illumoria-manager.log 2>&1\n")
 
 def auto_execution_status():
@@ -384,7 +429,7 @@ def auto_execution_flow():
         with open(CRON_PATH, "w") as f:
             f.write(CRON_BODY)
         os.chmod(CRON_PATH, 0o644)
-        print(c("green", "✅ Auto Execution ON (every 5 min + reboot)"))
+        print(c("green", "✅ Auto Execution ON (every 1 min + reboot)"))
     else:
         try:
             os.remove(CRON_PATH)
@@ -402,6 +447,8 @@ def uninstall_flow():
         print("Cancelled."); return False
     if ask("Are you sure? Type DELETE to uninstall") != "DELETE":
         print("Cancelled."); return False
+    purge = ask("Also purge DB/config in /etc/illumoria-manager? (y/n)", "n") \
+        .lower() in ("y", "yes")
     units = [r[5] for r in protocols.PROTOCOLS if r[5]] + [
         "illumoria-openvpn-tcp", "illumoria-ws-proxy-wss", "illumoria-anti-torrent"]
     for unit in sorted(set(units)):
@@ -422,9 +469,13 @@ def uninstall_flow():
         except OSError:
             pass
     shutil.rmtree("/opt/illumoria-manager", ignore_errors=True)
+    if purge:
+        shutil.rmtree("/etc/illumoria-manager", ignore_errors=True)
+        shutil.rmtree("/var/lib/illumoria-manager", ignore_errors=True)
     subprocess.run(["systemctl", "daemon-reload"],
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    print(c("green", "✅ Uninstalled. Managed users + /etc/illumoria-manager kept."))
+    print(c("green", "✅ Uninstalled. Managed users kept%s."
+            % ("; DB/config purged" if purge else " + /etc/illumoria-manager kept")))
     print("Note: sshd still running with old config until next restart.")
     return True
 
@@ -439,14 +490,31 @@ def _safe(fn, do_pause=True):
 def traffic_flow():
     return tools.ensure_vnstat() + "\n" + tools.traffic_report()
 
+def _ask_port(label, default):
+    """Port prompt: blank=default, 0=cancel (None), invalid=None."""
+    sel = ask("%s (0 to cancel)" % label, str(default))
+    if sel == "0":
+        return None
+    if not sel.isdigit() or not (1 <= int(sel) <= 65535):
+        print(c("red", "Invalid port")); return None
+    return int(sel)
+
+def _ask_yn(label, default="n"):
+    sel = ask(label, default).lower()
+    if sel == "0":
+        return None
+    if sel not in ("y", "yes", "n", "no"):
+        print(c("red", "Invalid option")); return None
+    return sel in ("y", "yes")
+
 def _install_opts(name):
     """404-style install prompts. Returns opts dict, or None to cancel.
     Blank = labelled default, 0 = cancel."""
     if name == "ws-proxy":
         print("Select Websockets Proxy version/mode (own implementation):")
-        print(item(1, "WS only (Port 80)"))
-        print(item(2, "WSS only (Port 8443, TLS)"))
-        print(item(3, "Both WS 80 + WSS 8443"))
+        print(item(1, "WS only"))
+        print(item(2, "WSS only (TLS)"))
+        print(item(3, "Both WS + WSS"))
         print(item(0, "Cancel"))
         sel = ask("Enter version/mode number", "3")
         modes = {"1": "ws", "2": "wss", "3": "both"}
@@ -454,12 +522,23 @@ def _install_opts(name):
             return None
         if sel not in modes:
             print(c("red", "Invalid option")); return None
-        return {"mode": modes[sel]}
+        opts = {"mode": modes[sel]}
+        if modes[sel] in ("ws", "both"):
+            p = _ask_port("Enter WS port", protocols.ws_port())
+            if p is None:
+                return None
+            opts["ws_port_"] = p
+        if modes[sel] in ("wss", "both"):
+            p = _ask_port("Enter WSS port", protocols.wss_port())
+            if p is None:
+                return None
+            opts["wss_port_"] = p
+        return opts
     if name == "openvpn":
         print("Select OpenVPN protocol:")
-        print(item(1, "UDP only (Port 1194)"))
-        print(item(2, "TCP only (Port 7505)"))
-        print(item(3, "UDP + TCP (1194 + 7505)"))
+        print(item(1, "UDP only"))
+        print(item(2, "TCP only"))
+        print(item(3, "UDP + TCP"))
         print(item(0, "Cancel"))
         sel = ask("Enter protocol number", "3")
         modes = {"1": "udp", "2": "tcp", "3": "both"}
@@ -467,14 +546,100 @@ def _install_opts(name):
             return None
         if sel not in modes:
             print(c("red", "Invalid option")); return None
-        return {"mode": modes[sel]}
+        opts = {"mode": modes[sel]}
+        if modes[sel] in ("udp", "both"):
+            p = _ask_port("Enter OpenVPN UDP port", protocols.openvpn_udp_port())
+            if p is None:
+                return None
+            opts["udp_port"] = p
+        if modes[sel] in ("tcp", "both"):
+            p = _ask_port("Enter OpenVPN TCP port", protocols.openvpn_tcp_port())
+            if p is None:
+                return None
+            opts["tcp_port"] = p
+        return opts
     if name == "hcr":
-        sel = ask("Enable TLS? (y/n, 0 to cancel)", "y").lower()
+        p = _ask_port("Enter HCR server port", protocols.hcr_port())
+        if p is None:
+            return None
+        tls = _ask_yn("Enable TLS? (y/n, 0 to cancel)", "y")
+        if tls is None:
+            return None
+        return {"port": p, "tls": tls}
+    if name == "ssl-tunnel":
+        p = _ask_port("Enter the port for the SSL tunnel", protocols.ssl_port())
+        return None if p is None else {"port": p}
+    if name == "dnstt":
+        print("DNSTT forward traffic to:")
+        print(item(1, "SSH (port 22)"))
+        print(item(2, "V2Ray/custom backend port"))
+        print(item(0, "Cancel"))
+        sel = ask("Enter your choice", "1")
         if sel == "0":
             return None
-        if sel not in ("y", "yes", "n", "no"):
+        if sel == "1":
+            backend = 22
+        elif sel == "2":
+            backend = _ask_port("Enter backend port", 8787)
+            if backend is None:
+                return None
+        else:
             print(c("red", "Invalid option")); return None
-        return {"tls": sel in ("y", "yes")}
+        ns = ask("SlowDNS NS domain (0 to cancel)",
+                 protocols.dnstt_ns_domain())
+        if ns == "0" or not ns:
+            return None
+        print("DNS note: NS record for %s must point to this server; "
+              "menu [16] creates it with your own Cloudflare token." % ns)
+        return {"backend_port": backend, "ns_domain": ns}
+    if name in ("udp-custom", "zivpn"):
+        pw = ask("Shared passwords separated by commas "
+                 "(blank = SSH account auth only, 0 to cancel)", "")
+        if pw == "0":
+            return None
+        passwords = [x.strip() for x in pw.split(",") if x.strip()]
+        rng = "all UDP" if name == "udp-custom" else "UDP 6000-19999"
+        dnat = _ask_yn("Enable DNAT (%s -> relay, shadows other UDP "
+                       "services)? (y/n, 0 to cancel)" % rng, "n")
+        if dnat is None:
+            return None
+        return {"passwords": passwords, "dnat": dnat}
+    if name == "psiphon":
+        ossh = _ask_port("OSSH port (tcp)", protocols.psiphon_ossh_port())
+        if ossh is None:
+            return None
+        opts = {"ossh_port": ossh}
+        for key, label in (("ssh_port", "SSH port (tcp, 0 = disable)"),
+                           ("quic_port", "QUIC-OSSH port (udp, 0 = disable)"),
+                           ("tls_port", "TLS-OSSH port (tcp, 0 = disable)")):
+            sel = ask(label, "0")
+            if not sel.isdigit() or int(sel) > 65535:
+                print(c("red", "Invalid port")); return None
+            opts[key] = int(sel)
+        loc = ask("Location code e.g. SG (blank = none, marker only)", "")
+        if loc:
+            opts["location"] = loc.upper()[:2]
+        print("Note: ports apply only when psiphond config is first "
+              "generated; existing config is kept.")
+        return opts
+    if name in protocols.PANELS:
+        print(item(1, "Install the latest version"))
+        print(item(2, "Install a specific version"))
+        print(item(0, "Cancel"))
+        sel = ask("Enter version choice", "1")
+        if sel == "0":
+            return None
+        if sel == "2":
+            ver = ask("Enter version tag (e.g. v3.0.0, blank to cancel)", "")
+            if not ver:
+                return None
+            return {"version": ver}
+        if sel != "1":
+            print(c("red", "Invalid option")); return None
+        return {"version": "latest"}
+    if name == "nginx":
+        p = _ask_port("Enter Nginx proxy port", protocols.nginx_port())
+        return None if p is None else {"port": p}
     return {}
 
 def _protocol_action(name, verb):
@@ -522,24 +687,52 @@ def _protocol_action(name, verb):
         print(c("red", "\u274c %s" % e))
 
 def _nginx_manage():
-    """404 has no Nginx uninstall number; manage flow holds it."""
-    print(protocols.info("nginx"))
-    print(item(1, "Reinstall Nginx Proxy (8880)"))
-    print(item(2, "\U0001F5D1\uFE0F Uninstall Nginx Proxy"))
-    print(item(0, "\u21A9\uFE0F  Return"))
-    choice = prompt()
-    if choice == "1":
+    """404 Nginx submenu: stop/start, restart, reinstall+port,
+    SSL request/renew, uninstall."""
+    while True:
+        print(protocols.info("nginx"))
+        active = protocols.service_active("nginx")
+        print(item(1, "🛑 Stop Nginx Service" if active else "▶️ Start Nginx Service"))
+        print(item(2, "🔄 Restart Nginx Service"))
+        print(item(3, "⚙️ Re-install/Re-configure (Change Ports)"))
+        print(item(4, "🔒 Request/Renew SSL (Let's Encrypt)"))
+        print(item(5, "🔥 Uninstall/Purge Nginx"))
+        print(item(0, "↩️  Return to previous menu"))
+        choice = prompt()
         try:
-            print("Disk free: %dMB (minimum required: %dMB)"
-                  % (protocols.disk_free_mb(), protocols.disk_min_mb("nginx")))
-            print(c("yellow", "Installing... (may take a few minutes)"))
-            print(c("green", "\u2705 SUCCESS: " + protocols.install("nginx")))
+            if choice == "0":
+                return
+            elif choice == "1":
+                print(protocols.service_action(
+                    "nginx", "stop" if active else "start"))
+            elif choice == "2":
+                print(protocols.service_action("nginx", "restart"))
+            elif choice == "3":
+                opts = _install_opts("nginx")
+                if opts is None:
+                    print("Cancelled.")
+                else:
+                    print("Disk free: %dMB (minimum required: %dMB)"
+                          % (protocols.disk_free_mb(),
+                             protocols.disk_min_mb("nginx")))
+                    print(c("yellow", "Installing... (may take a few minutes)"))
+                    print(c("green", "✅ SUCCESS: "
+                            + protocols.install("nginx", **opts)))
+            elif choice == "4":
+                if ask("Request/renew Let's Encrypt cert for %s? "
+                       "(WS proxy :80 pauses briefly) (y/n)" % protocols.DOMAIN,
+                       "").lower() in ("y", "yes"):
+                    print(protocols.install("letsencrypt"))
+                else:
+                    print("Cancelled.")
+            elif choice == "5":
+                _protocol_action("nginx", "uninstall")
+                return
+            else:
+                print(c("red", "Invalid option"))
         except Exception as e:
-            print(c("red", "\u274c %s" % e))
-    elif choice == "2":
-        _protocol_action("nginx", "uninstall")
-    else:
-        print("Cancelled.")
+            print(c("red", "❌ %s" % e))
+        pause()
 
 # (number, emoji, label, protocol name, verb) in exact Channel404
 # v1.0.10 screen order (Phase A test log): 1-11, 16/17 ZiVPN, 22/23
@@ -586,6 +779,11 @@ def protocol_menu():
         width = min(term_width(), 78)
         print(c("orange", "  --- TUNNELLING PROTOCOLS---"))
         for num, emoji, label, name, verb in _PROTOCOL_ROWS:
+            label = label.replace("8880", str(protocols.nginx_port())) \
+                         .replace("8445", str(protocols.hcr_port())) \
+                         .replace("1194", str(protocols.openvpn_udp_port())) \
+                         .replace("7505", str(protocols.openvpn_tcp_port())) \
+                         .replace("(Port 444)", "(Port %d)" % protocols.ssl_port())
             line = " " + c("cyan", "[%2d ]" % num) + " " + emoji + " " + c("green", label)
             if verb in ("install", "manage"):
                 state = "(Active)" if status[name]["active"] else "(Inactive)"
@@ -627,7 +825,7 @@ def dt_proxy_menu():
         section("\U0001F680 DT Proxy Management (%s)" % state)
         print("Port: %s" % row["ports"])
         print(item(1, "\U0001F680 Install DT Proxy (Port 8080)"))
-        print(item(2, "\u25B6\uFE0F DT Proxy Info / Status"))
+        print(item(2, "\u25B6\uFE0F Launch DT Proxy Management Menu"))
         print(item(3, "\U0001F5D1\uFE0F Uninstall DT Proxy"))
         print(item(0, "\u21A9\uFE0F  Return to Main Menu"))
         choice = prompt()
@@ -636,9 +834,27 @@ def dt_proxy_menu():
         elif choice == "1":
             _protocol_action("dt-proxy", "install"); pause()
         elif choice == "2":
-            print(protocols.info("dt-proxy")); pause()
+            _dt_manage()
         elif choice == "3":
             _protocol_action("dt-proxy", "uninstall"); pause()
+        else:
+            print(c("red", "Invalid option"))
+
+def _dt_manage():
+    while True:
+        print(protocols.info("dt-proxy"))
+        active = protocols.service_active("illumoria-dt-proxy")
+        print(item(1, "🛑 Stop DT Proxy" if active else "▶️ Start DT Proxy"))
+        print(item(2, "🔄 Restart DT Proxy"))
+        print(item(0, "↩️  Return"))
+        choice = prompt()
+        if choice == "0":
+            return
+        elif choice == "1":
+            print(protocols.service_action(
+                "illumoria-dt-proxy", "stop" if active else "start")); pause()
+        elif choice == "2":
+            print(protocols.service_action("illumoria-dt-proxy", "restart")); pause()
         else:
             print(c("red", "Invalid option"))
 

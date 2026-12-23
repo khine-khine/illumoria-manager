@@ -84,7 +84,7 @@ def client_config(username, password=None, save=True):
     u = db.get_user(username)
     if not u:
         return None, "No such user"
-    domain = tools.load_config()["domain"]
+    domain = tools.load_config()["domain"] or "(server IP - set domain in menu [16])"
     ns_domain = "dns." + domain
     pubkey = ""
     p = os.path.join(BASE, "dnstt", "server.pub")
@@ -114,6 +114,10 @@ def client_config(username, password=None, save=True):
         "   SSH host  : %s port 22" % domain,
         " OpenVPN     : %s UDP 1194 / TCP 7505 (.ovpn from admin)" % domain,
         " BadVPN      : UDP gateway 127.0.0.1:7300 (after SSH connect)",
+        " Nginx Proxy : %s port 8880, payload path /22/ (SSH) /444/ (SSL) /80/ (WS)" % domain,
+        " HCR-equiv   : %s port 8445, SSH+SSL mode, SNI %s" % (domain, domain),
+        " UDP relay   : %s port 36712/udp (own ILLU-UDP1 protocol)" % domain,
+        " ZiVPN-equiv : %s port 5667/udp (own ILLU-ZI1 protocol)" % domain,
         " Psiphon     : OSSH 8444 via HTTP Custom - server entry from admin",
         "               (decoded server-entry text, keep private)",
         "=" * 56,
@@ -137,13 +141,15 @@ def set_banner(style=None, text=None):
             return "Unknown banner style: %s (choose %s)" % (style, "/".join(BANNER_STYLES))
         cfg["banner_style"] = style
     if text is not None:
-        cfg["banner_text"] = text[:200]
+        cfg["banner_text"] = text[:2000]
     tools.save_config(cfg)
     # world-readable copy for the login shell (no secrets)
     os.makedirs(os.path.dirname(BANNER_PUBLIC), exist_ok=True)
     with open(BANNER_PUBLIC, "w") as f:
-        f.write("style=%s\ntext=%s\n" % (cfg.get("banner_style", "classic"),
-                                         cfg.get("banner_text", "")))
+        f.write("style=%s\ntext=%s\n" % (
+            cfg.get("banner_style", "classic"),
+            cfg.get("banner_text", "").replace("\\", "\\\\")
+                                     .replace("\n", "\\n")))
     os.chmod(BANNER_PUBLIC, 0o644)
     return "Banner style=%s text=%r" % (cfg.get("banner_style", "classic"),
                                          cfg.get("banner_text", ""))

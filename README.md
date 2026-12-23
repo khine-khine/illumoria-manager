@@ -1,28 +1,33 @@
-# Illumoria Manager (Phase 1 + 2 + 3 + 4 + 404-UI + Phase B) — v0.7.0-404v1010
+# Illumoria Manager (Phase 1 + 2 + 3 + 4 + 404-UI + Phase B + Gap Audit) — v0.8.0-gap-audit
 
 ကိုယ်ပိုင် SSH tunneling server manager — terminal menu (`menu`) နဲ့ SSH account တွေနဲ့ protocol တွေ စီမံတယ်။ License key / IP စစ်တာ လုံးဝမပါဘူး။ Third-party autoscript installer မသုံးဘူး — apt package, official source build (badvpn, dnstt, psiphon), official 3x-ui release, ကိုယ်ပိုင် Python server (WS proxy, UDP relay) ပဲ သုံးတယ်။
 
 ## တပ်ဆင်နည်း
 
-```bash
-sudo -i
-git clone https://github.com/khine-khine/illumoria-manager.git
-cd illumoria-manager
-bash install.sh
-menu
-```
-
-တစ်ကြောင်းထဲ install (private repo မို့ GitHub auth လိုတယ်):
+VPS အသစ် ဘယ်မှာမဆို (Ubuntu/Debian/AlmaLinux/Rocky/RHEL) တစ်ကြောင်းထဲ install:
 
 ```bash
 sudo -i; git clone https://github.com/khine-khine/illumoria-manager.git && cd illumoria-manager && bash install.sh && menu
 ```
 
-OS support: Ubuntu/Debian (apt) + AlmaLinux/RHEL (dnf + EPEL). Alma8 Python 3.6 အတွက် code က 3.7+ feature (capture_output/text=) မသုံးထားဘူး။
+⚠️ Repo က private မို့ git clone မှာ GitHub auth (login/PAT/SSH key) လိုတယ်။ Auth မထည့်ချင်ရင် bundle နည်း သုံး — ကိုယ့်စက်ကနေ tarball လုပ်ပြီး scp ပို့:
+
+```bash
+# ကိုယ့်စက်မှာ (repo folder ထဲက):
+tar --exclude=private --exclude='*.ovpn' --exclude=.git -czf illumoria-manager.tar.gz .
+scp illumoria-manager.tar.gz root@YOUR_VPS_IP:/root/
+# VPS ပေါ်မှာ:
+sudo -i; tar -xzf illumoria-manager.tar.gz -C /root/illumoria-manager --one-top-level 2>/dev/null || (mkdir -p /root/illumoria-manager && tar -xzf illumoria-manager.tar.gz -C /root/illumoria-manager)
+cd /root/illumoria-manager && bash install.sh && menu
+```
+
+Domain ရှိရင် `bash install.sh --domain your.domain.com`၊ မရှိလည်း ရတယ် (server IP ကို သုံးပြီး၊ နောက်မှ menu [16] CloudFlare setup နဲ့ domain+cert ထည့်လို့ရ)။ အရင် စမ်းကြည့်ချင်ရင် `bash install.sh --dry-run` (OS/package plan ပဲ ပြပြီး ဘာမှ မပြောင်းဘူး)။
+
+OS support: Ubuntu/Debian (apt) + AlmaLinux/Rocky/RHEL (dnf + EPEL) — installer က `/etc/os-release` ကနေ OS ကိုယ်တိုင် ခွဲတယ်၊ disk 500MB အောက်ဆို abort လုပ်တယ်၊ SELinux/firewalld ရှိရင် SSH port တွေ best-effort ဖွင့်ပေးတယ်၊ ပြီးရင် `menu --version` + sshd port listen စစ်ပြီးမှ ✅ SUCCESS ပြတယ် (မတက်ရင် ❌ FAILED)။ Alma8 Python 3.6 အတွက် code က 3.7+ feature (capture_output/text=) မသုံးထားဘူး။ Fresh VPS အသစ်မှာတော့ တကယ် မစမ်းရသေးဘူး — dry-run + OS detection unit test (`tests/`) ပဲ ရှိသေးတယ်။
 
 Installer က `/opt/illumoria-manager` ထဲ တင်ပြီး `/usr/local/bin/menu` symlink လုပ်တယ်။ ထပ်ခါထပ်ခါ run လည်း အဆင်ပြေတယ် (idempotent)။ sshd config ကို backup အရင်ယူပြီး managed group အတွက် drop-in config ထည့်တယ်။ SSH port တွေ: 22 / 2222 / 443။
 
-Domain က default `bgtest.illumoria.my.id` (env `ILLUMORIA_DOMAIN` နဲ့ ပြောင်းနိုင်), SlowDNS NS က `dns.<domain>`။
+Domain က install ချိန် `--domain` / env `ILLUMORIA_DOMAIN` နဲ့ ပေးနိုင်၊ မပေးရင် server IP သုံးတယ် (hardcode domain မရှိတော့ဘူး), SlowDNS NS က `dns.<domain>` (install ချိန် custom NS ပြောင်းရ)။
 
 ## လုပ်ဆောင်ချက်များ (Phase 1)
 
@@ -207,3 +212,21 @@ Port ကွာတဲ့နေရာပဲ ညှိထားတယ်: Nginx 888
 
 - **X-UI panel ကို BG ပေါ် live install မစမ်းထားဘူး** — BG မှာ 3X-UI Active ရှိနေလို့ conflict guard က ငြင်းတာကိုပဲ စမ်းထားတယ် (code path + status detection ကို local mock test နဲ့ စစ်ထားတယ်)။ X-UI တကယ် တင်ချင်ရင် 3X-UI ကို အရင် uninstall လုပ်ရမယ်။
 - Mode marker တွေ: `/etc/illumoria-manager/ws-proxy/mode`, `openvpn/mode`, `hcr/mode` — marker မရှိရင် default (WS both, OpenVPN both, HCR TLS on) လို့ မှတ်တယ်။
+
+## Gap Audit — Channel404 v1.0.10 နဲ့ အပြည့်အစုံ နှိုင်းပြီး ဖြည့်မှု (v0.8.0-gap-audit)
+
+အသေးစိတ် table (menu တစ်ခုချင်း ရှိ/မရှိ/ကွာခြားချက်): [`GAP-AUDIT-MM.md`](GAP-AUDIT-MM.md) — စစ်ဆေးချက် 58 ခု၊ gap အရင် 32 ခု → အပြီး 10 ခု (ကျန်တာက impossible/တမင်ကွာ/partial ပဲ)။
+
+ဖြည့်လိုက်တာတွေ:
+- **Port ရွေးချယ်ခွင့်** — SSL Tunnel, WS/WSS, Nginx, HCR, OpenVPN UDP/TCP, Psiphon OSSH/SSH/QUIC/TLS (blank=default, 0=cancel; Active ဖြစ်နေရင် uninstall→install ပြန်လုပ်မှ သက်ရောက်၊ Nginx က Manage→Reinstall နဲ့ ပြောင်းရ)
+- **DNSTT** — backend ရွေးရ (SSH 22 / V2Ray စတဲ့ localhost port) + custom NS domain
+- **Nginx Manage submenu** — Stop/Start, Restart, Reinstall+port, Request/Renew SSL (LE), Uninstall (404 submenu အတိုင်း)
+- **DT Proxy Management submenu** — Info/Start/Stop/Restart
+- **UDP Custom / ZiVPN** — shared password (hash ပဲ သိမ်း၊ handshake user `zi`) + optional DNAT (opt-in, default No, uninstall မှာ rule သန့်ရှင်း)
+- **Panel version ရွေးရ** — X-UI/3X-UI latest/specific tag + arm64 asset support
+- **Banner** — multiline paste + preview; **Traffic** — since-boot + vnstat daily/monthly log; **Client config** — Nginx/HCR/UDP/ZiVPN line အစုံ
+- **Update** — update ရှိမရှိ အရင်စစ်; **Uninstall** — DB/config purge ရွေးခွင့်; **Checker cron** — 5-min → 1-min; **UDP usage** — quota ထဲ နှစ်ဖက်လုံး merge
+- **Portable installer** — OS detection (Ubuntu/Debian/Alma/Rocky/RHEL), domain optional, disk pre-check, `--dry-run`, honest SUCCESS verify, SELinux/firewalld best-effort
+- **Tests** — `python3 -m unittest discover -s tests` (14 tests: OS detection, dry-run, menu cancel-safety, markers, DNAT ranges, nginx config, shared password hash, banner)
+
+လုပ်မရတာတွေ (impossible): UDP Custom/ZiVPN/HCR/DTunnel official app exact compat (closed protocol, spec မရှိ), falconproxy version အတိအကျ, သူများ domain အောက် CloudFlare free subdomain, SSH upload per-user quota အတိအကျ — အသေးစိတ် GAP-AUDIT-MM.md မှာ။

@@ -7,7 +7,7 @@ BASE = "/etc/illumoria-manager"
 CONFIG_PATH = os.path.join(BASE, "config.json")
 DEFAULTS = {
     "theme": "purple",
-    "domain": "bgtest.illumoria.my.id",
+    "domain": "",
     "anti_torrent": False,
     "auto_backup": {"enabled": False, "time": "03:00", "keep": 7},
     "auto_reboot": {"enabled": False, "time": "04:00"},
@@ -117,6 +117,21 @@ def traffic_report():
             lines.append(fmt("Total", total))
         except ValueError:
             lines.append("vnstat: unparseable output")
+    # 404 Traffic Monitor (Lite): since-boot totals + vnstat logs
+    try:
+        rx, tx = _proc_net_dev(iface)
+        lines.append("Since boot RX %s | TX %s | Total %s" % (
+            system.fmt_bytes(rx), system.fmt_bytes(tx),
+            system.fmt_bytes(rx + tx)))
+    except Exception:
+        pass
+    for label, args in (("vnstat daily", ["vnstat", "-d", "-i", iface]),
+                        ("vnstat monthly", ["vnstat", "-m", "-i", iface])):
+        r = run(args, timeout=15)
+        if r.returncode == 0 and r.stdout.strip():
+            lines.append("")
+            lines.append(label + ":")
+            lines.extend("  " + l for l in r.stdout.strip().splitlines()[-8:])
     lines.append("")
     lines.append("Top users by usage (manager DB):")
     rows = sorted(db.list_users(), key=lambda u: -u["used_bytes"])[:10]

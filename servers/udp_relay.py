@@ -16,7 +16,7 @@ the SSH byte stream bridged to 127.0.0.1:22. Per-user byte totals are
 kept in /var/lib/illumoria-manager/udp-usage.json.
 Usage: udp_relay.py PORT [MAGIC]
 """
-import crypt, hmac, json, os, socket, sys, threading, time
+import crypt, hashlib, hmac, json, os, socket, sys, threading, time
 
 TARGET = ("127.0.0.1", 22)
 SUMMARY_DIR = "/var/lib/illumoria-manager"
@@ -38,6 +38,18 @@ def verify_password(username, password):
     except OSError:
         pass
     return False
+
+def verify_shared(password):
+    """404-style shared password(s): hashes in
+    /etc/illumoria-manager/shared-<MAGIC>.sha256, handshake user
+    'zi' or 'shared'. SSH login still happens inside the stream."""
+    path = "/etc/illumoria-manager/shared-%s.sha256" % MAGIC.decode()
+    try:
+        hashes = [l.strip() for l in open(path) if l.strip()]
+    except OSError:
+        return False
+    digest = hashlib.sha256(password.encode()).hexdigest()
+    return any(hmac.compare_digest(digest, h) for h in hashes)
 
 def read_summary(username):
     vals = {}
@@ -151,10 +163,13 @@ def main():
                 sock.sendto(MAGIC + b" ERR auth required: MAGIC user pass\n", addr)
                 continue
             _, username, password = parts
-            if not verify_password(username, password):
+            if username in ("zi", "shared") and verify_shared(password):
+                err = None
+            elif not verify_password(username, password):
                 sock.sendto(MAGIC + b" ERR bad username/password\n", addr)
                 continue
-            err = check_account(username)
+            else:
+                err = check_account(username)
             if err:
                 sock.sendto(MAGIC + (" ERR " + err + "\n").encode(), addr)
                 continue

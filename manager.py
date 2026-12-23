@@ -14,6 +14,10 @@ def usage():
     print("       menu proto-install NAME [MODE] | proto-uninstall NAME | proto-info NAME")
     print("       names: " + " ".join(r[0] for r in protocols.PROTOCOLS))
     print("       MODE: ws-proxy ws|wss|both, openvpn udp|tcp|both, hcr tls|plain")
+    print("       extra opts key=value: port=, ws_port_=, wss_port_=, udp_port=,")
+    print("         tcp_port=, backend_port=, ns_domain=, ossh_port=, version=,")
+    print("         dnat=1, passwords=a,b")
+    print("       menu --version")
     print("       menu --cron-check")
     print("       menu traffic | traffic-live | speedtest | online | sysinfo | services")
     print("       menu kick USER")
@@ -32,6 +36,9 @@ def usage():
     print("       menu cf-setup DOMAIN [IP] [--dry-run]  (token via CF_API_TOKEN env)")
 
 def main(argv):
+    if argv and argv[0] in ("--version", "version"):
+        print("Illumoria Manager " + menu.VERSION)
+        return 0
     if os.geteuid() != 0:
         print("Run as root (sudo -i first).")
         return 1
@@ -71,11 +78,25 @@ def main(argv):
         try:
             if cmd == "proto-install":
                 opts = {}
-                if len(args) > 1:
-                    if args[0] in ("ws-proxy", "openvpn"):
-                        opts["mode"] = args[1]
+                for extra in args[1:]:
+                    if "=" in extra:
+                        k, v = extra.split("=", 1)
+                        if k in ("port", "ws_port_", "wss_port_", "udp_port",
+                                 "tcp_port", "backend_port", "ossh_port",
+                                 "ssh_port", "quic_port", "tls_port"):
+                            opts[k] = int(v)
+                        elif k == "dnat":
+                            opts[k] = v in ("1", "y", "yes", "true")
+                        elif k == "passwords":
+                            opts[k] = [x for x in v.split(",") if x]
+                        elif k == "tls":
+                            opts[k] = v not in ("0", "n", "no", "plain")
+                        else:
+                            opts[k] = v
+                    elif args[0] in ("ws-proxy", "openvpn"):
+                        opts["mode"] = extra
                     elif args[0] == "hcr":
-                        opts["tls"] = args[1] != "plain"
+                        opts["tls"] = extra != "plain"
                 print(protocols.install(args[0], **opts))
             elif cmd == "proto-uninstall":
                 print(protocols.uninstall(args[0]))
