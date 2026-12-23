@@ -9,11 +9,11 @@ sys.path.insert(0, ROOT)
 from app import menu, phase4, protocols
 
 
-def run_installer(os_release_text, *args):
+def run_installer(os_release_text, *args, **env_extra):
     with tempfile.NamedTemporaryFile("w", delete=False) as f:
         f.write(os_release_text)
         path = f.name
-    env = dict(os.environ, ILLUMORIA_OS_RELEASE=path)
+    env = dict(os.environ, ILLUMORIA_OS_RELEASE=path, **env_extra)
     try:
         return subprocess.run(["bash", os.path.join(ROOT, "install.sh")]
                               + list(args), stdout=subprocess.PIPE,
@@ -53,6 +53,40 @@ class TestInstaller(unittest.TestCase):
         self.assertIn("server IP will be used", r.stdout)
         r = run_installer('ID=ubuntu\n', "--dry-run", "--domain", "x.example.com")
         self.assertIn("x.example.com", r.stdout)
+
+    def _dry_run_with_listeners(self, listeners_text):
+        with tempfile.NamedTemporaryFile("w", delete=False) as f:
+            f.write(listeners_text)
+            lpath = f.name
+        try:
+            return run_installer('ID=ubuntu\n', "--dry-run",
+                                 ILLUMORIA_LISTENERS_FILE=lpath)
+        finally:
+            os.unlink(lpath)
+
+    def test_occupied_443_skipped(self):
+        # Amsterdam case: 443 held by an existing HTTPS service.
+        r = self._dry_run_with_listeners(
+            'LISTEN 0 4096 0.0.0.0:22 0.0.0.0:* users:(("sshd",pid=1,fd=3))\n'
+            'LISTEN 0 511 0.0.0.0:443 0.0.0.0:* users:(("nginx",pid=2,fd=6))\n')
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("SSH ports      : 22 2222", r.stdout)
+        self.assertNotIn("22 2222 443", r.stdout)
+
+    def test_occupied_2222_and_443_skipped(self):
+        r = self._dry_run_with_listeners(
+            'LISTEN 0 511 *:2222 *:* users:(("xray",pid=2,fd=6))\n'
+            'LISTEN 0 511 [::]:443 [::]:* users:(("caddy",pid=3,fd=6))\n')
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("SSH ports      : 22 (", r.stdout)
+
+    def test_free_and_sshd_held_ports_kept(self):
+        r = self._dry_run_with_listeners(
+            'LISTEN 0 4096 0.0.0.0:443 0.0.0.0:* users:(("sshd",pid=1,fd=3))\n')
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("SSH ports      : 22 2222 443", r.stdout)
+        r = self._dry_run_with_listeners('')
+        self.assertIn("SSH ports      : 22 2222 443", r.stdout)
 
 
 class TestMenuCancelSafety(unittest.TestCase):

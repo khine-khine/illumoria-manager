@@ -6,7 +6,8 @@
 # Usage:
 #   bash install.sh [--domain example.com] [--dry-run]
 # Env: ILLUMORIA_DOMAIN, ILLUMORIA_DISK_MIN_MB (default 500),
-#      ILLUMORIA_OS_RELEASE (test override for OS detection)
+#      ILLUMORIA_OS_RELEASE (test override for OS detection),
+#      ILLUMORIA_LISTENERS_FILE (test override: file with `ss -tlnp` output)
 set -eu
 # ------------------------------------------------------------ one-click bootstrap
 # Works as: bash <(curl -Ls https://raw.githubusercontent.com/khine-khine/illumoria-manager/main/install.sh)
@@ -77,6 +78,51 @@ case "$OS_FAMILY" in
 esac
 
 disk_free_mb() { df -Pm / 2>/dev/null | awk 'NR==2{print $4}'; }
+# ------------------------------------------------------------ port helpers
+# Listening sockets, one `ss -tlnp` line each. Test override file wins.
+listeners() {
+  if [ -n "${ILLUMORIA_LISTENERS_FILE:-}" ] && [ -f "$ILLUMORIA_LISTENERS_FILE" ]; then
+    cat "$ILLUMORIA_LISTENERS_FILE"
+  elif command -v ss >/dev/null 2>&1; then
+    ss -tlnp 2>/dev/null || true
+  fi
+}
+# Process name holding TCP port $1, empty if free/unknown.
+port_holder() {
+  listeners | awk -v p=":$1" '
+    {
+      for (i = 1; i <= NF; i++) {
+        if ($i ~ (p "$")) {
+          if (match($0, /users:\(\("[^"]+"/)) {
+            name = substr($0, RSTART + 9, RLENGTH - 10)
+            print name; exit
+          }
+          print "unknown"; exit
+        }
+      }
+    }'
+}
+port_listening() { [ -n "$(port_holder "$1")" ]; }
+# Extra SSH ports (2222/443) that sshd may bind: free, or already sshd.
+# Occupied-by-other ports are skipped with a warning naming the holder,
+# so a busy 443 (e.g. an existing HTTPS service) never breaks install.
+SSH_EXTRA_PORTS=""
+SKIPPED_PORTS=""
+select_ssh_ports() {
+  SSH_EXTRA_PORTS=""; SKIPPED_PORTS=""
+  local p holder
+  for p in 2222 443; do
+    holder="$(port_holder "$p")"
+    case "$holder" in
+      ""|sshd|systemd)
+        SSH_EXTRA_PORTS="${SSH_EXTRA_PORTS:+$SSH_EXTRA_PORTS }$p" ;;
+      *)
+        SKIPPED_PORTS="${SKIPPED_PORTS:+$SKIPPED_PORTS }$p"
+        echo "⚠️ Port $p is already used by $holder — skipping it for SSH (22 and any free extra port still work)." ;;
+    esac
+  done
+}
+
 FREE_MB="$(disk_free_mb)"; FREE_MB="${FREE_MB:-0}"
 
 if [ "$DRY_RUN" = 1 ]; then
@@ -88,7 +134,8 @@ if [ "$DRY_RUN" = 1 ]; then
   echo "  Config dir     : $CONF_DIR (kept on reinstall)"
   echo "  Domain         : ${DOMAIN_ARG:-<optional: server IP will be used>}"
   echo "  Disk free      : ${FREE_MB}MB (minimum ${DISK_MIN_MB}MB)"
-  echo "  SSH ports      : 22, 2222, 443 (drop-in config, backup taken)"
+  select_ssh_ports >/dev/null
+  echo "  SSH ports      : 22${SSH_EXTRA_PORTS:+ $SSH_EXTRA_PORTS} (2222/443 only if free or already sshd; drop-in config, backup taken)"
   echo "  Checker cron   : every 1 minute + @reboot"
   if [ "$FREE_MB" -lt "$DISK_MIN_MB" ]; then
     echo "  ⚠️ Disk below minimum — real install would abort."
@@ -107,15 +154,6 @@ if [ "$FREE_MB" -lt "$DISK_MIN_MB" ]; then
 fi
 echo "Disk free: ${FREE_MB}MB (minimum ${DISK_MIN_MB}MB)"
 
-# Port conflict warning: 443/2222 taken by a non-sshd process
-if command -v ss >/dev/null 2>&1; then
-  for p in 2222 443; do
-    if ss -tlnp 2>/dev/null | grep -E ":$p " | grep -qv sshd; then
-      echo "⚠️ Port $p is already used by another service — sshd may fail to bind it."
-    fi
-  done
-fi
-
 # ------------------------------------------------------------ dependencies
 if [ "$OS_FAMILY" = rhel ]; then
   dnf install -y epel-release >/dev/null 2>&1 || true
@@ -130,6 +168,9 @@ else
   apt-get install -y -qq $PKGS >/dev/null
   apt-get clean >/dev/null 2>&1 || true
 fi
+# Decide extra SSH ports now that iproute2 (ss) is installed.
+select_ssh_ports
+echo "SSH ports: 22${SSH_EXTRA_PORTS:+ $SSH_EXTRA_PORTS}${SKIPPED_PORTS:+ (skipped busy: $SKIPPED_PORTS)}"
 python3 -c 'import sys; assert sys.version_info >= (3,6), sys.version; print("python", sys.version.split()[0])'
 
 # ------------------------------------------------------------ files
@@ -212,55 +253,90 @@ Match Group illumoria-users
     X11Forwarding no
     AllowAgentForwarding no
 EOF
-cat > /etc/ssh/sshd_config.d/illumoria-ports.conf <<'EOF'
-Port 22
-Port 2222
-Port 443
-UseDNS no
-GSSAPIAuthentication no
-EOF
-# Ubuntu socket-activated sshd: override ListenStream to match
+{
+  echo "Port 22"
+  for p in $SSH_EXTRA_PORTS; do echo "Port $p"; done
+  echo "UseDNS no"
+  echo "GSSAPIAuthentication no"
+} > /etc/ssh/sshd_config.d/illumoria-ports.conf
+# Ubuntu socket-activated sshd: override ListenStream to match chosen ports
 if systemctl list-unit-files ssh.socket >/dev/null 2>&1 && \
    systemctl is-enabled ssh.socket >/dev/null 2>&1; then
   mkdir -p /etc/systemd/system/ssh.socket.d
-  cat > /etc/systemd/system/ssh.socket.d/illumoria-ports.conf <<'EOF'
-[Socket]
-ListenStream=
-ListenStream=0.0.0.0:22
-ListenStream=[::]:22
-ListenStream=0.0.0.0:2222
-ListenStream=0.0.0.0:443
-EOF
-  systemctl daemon-reload
-  systemctl restart ssh.socket 2>/dev/null || true
+  {
+    echo "[Socket]"
+    echo "ListenStream="
+    echo "ListenStream=0.0.0.0:22"
+    echo "ListenStream=[::]:22"
+    for p in $SSH_EXTRA_PORTS; do echo "ListenStream=0.0.0.0:$p"; done
+  } > /etc/systemd/system/ssh.socket.d/illumoria-ports.conf
+  systemctl daemon-reload || true
 fi
 # SELinux (Alma/Rocky): allow sshd on 2222/443, best effort
 if command -v getenforce >/dev/null 2>&1 && [ "$(getenforce 2>/dev/null)" = "Enforcing" ]; then
   if command -v semanage >/dev/null 2>&1; then
-    semanage port -a -t ssh_port_t -p tcp 2222 2>/dev/null || \
-      semanage port -m -t ssh_port_t -p tcp 2222 2>/dev/null || true
-    semanage port -a -t ssh_port_t -p tcp 443 2>/dev/null || \
-      semanage port -m -t ssh_port_t -p tcp 443 2>/dev/null || true
-  else
-    echo "⚠️ SELinux enforcing but semanage missing: sshd may not bind 2222/443."
-    echo "   Fix: dnf install -y policycoreutils-python-utils && semanage port -a -t ssh_port_t -p tcp 2222"
+    for p in $SSH_EXTRA_PORTS; do
+      semanage port -a -t ssh_port_t -p tcp "$p" 2>/dev/null || \
+        semanage port -m -t ssh_port_t -p tcp "$p" 2>/dev/null || true
+    done
+  elif [ -n "$SSH_EXTRA_PORTS" ]; then
+    echo "⚠️ SELinux enforcing but semanage missing: sshd may not bind $SSH_EXTRA_PORTS."
+    echo "   Fix: dnf install -y policycoreutils-python-utils, then semanage port -a -t ssh_port_t -p tcp <port>"
   fi
 fi
 # firewalld: open SSH ports if it is running, best effort
 if command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state >/dev/null 2>&1; then
-  for p in 22 2222 443; do
+  for p in 22 $SSH_EXTRA_PORTS; do
     firewall-cmd --permanent --add-port=${p}/tcp >/dev/null 2>&1 || true
   done
   firewall-cmd --reload >/dev/null 2>&1 || true
-  echo "firewalld: opened 22/2222/443 tcp"
+  echo "firewalld: opened 22${SSH_EXTRA_PORTS:+ $SSH_EXTRA_PORTS} tcp"
 fi
 mkdir -p /run/sshd
-sshd -t
-if [ "$OS_FAMILY" = rhel ]; then
-  systemctl restart sshd
-else
-  systemctl restart ssh 2>/dev/null || systemctl restart sshd
+if ! sshd -t; then
+  echo "⚠️ sshd -t reported a config problem (see above) — continuing install;"
+  echo "   check /etc/ssh/sshd_config and sshd_config.d/*.conf, then restart SSH manually."
 fi
+# Restart SSH without ever aborting the install: Ubuntu uses ssh.socket
+# (+ ssh.service, often masked under socket activation) and has no
+# sshd.service unit; RHEL uses sshd.service. Only touch units that exist.
+unit_exists() { systemctl cat "$1" >/dev/null 2>&1; }
+restart_ssh() {
+  local tried=""
+  if unit_exists ssh.socket && systemctl is-enabled ssh.socket >/dev/null 2>&1; then
+    tried="$tried ssh.socket"
+    systemctl restart ssh.socket 2>/dev/null || \
+      echo "⚠️ ssh.socket restart failed — continuing (existing SSH sessions unaffected)."
+  fi
+  local unit
+  for unit in ssh.service sshd.service; do
+    if unit_exists "$unit" && systemctl is-active "$unit" >/dev/null 2>&1; then
+      tried="$tried $unit"
+      systemctl restart "$unit" 2>/dev/null || \
+        echo "⚠️ $unit restart failed — continuing (check: systemctl status $unit)."
+    fi
+  done
+  if [ -z "$tried" ]; then
+    # Nothing active (fresh box?): start whichever unit exists.
+    for unit in ssh.socket ssh.service sshd.service; do
+      if unit_exists "$unit"; then
+        tried="$tried $unit"
+        systemctl start "$unit" 2>/dev/null || \
+          echo "⚠️ Could not start $unit — continuing (check: systemctl status $unit)."
+        break
+      fi
+    done
+  fi
+  sleep 1
+  if port_listening 22; then
+    echo "✅ SSH listening on 22/tcp (restarted:${tried:- none needed})"
+  else
+    echo "⚠️ SSH not listening on 22/tcp after restart attempt (${tried:-no unit found}) —"
+    echo "   install continues; fix with: systemctl status ssh.socket ssh sshd"
+  fi
+  return 0
+}
+restart_ssh || true
 
 # ------------------------------------------------------------ cron + units
 cat > /etc/cron.d/illumoria-manager <<'EOF'
@@ -319,13 +395,13 @@ else
   echo "❌ FAILED: menu --version did not run"; FAIL=1
 fi
 sleep 1
-for p in 22 2222 443; do
+for p in 22 $SSH_EXTRA_PORTS; do
   if ss -tln 2>/dev/null | grep -qE ":$p "; then
     echo "✅ Verified: sshd listening on $p/tcp"
   elif [ "$p" = 22 ]; then
     echo "❌ FAILED: sshd NOT listening on 22/tcp"; FAIL=1
   else
-    echo "⚠️ sshd not listening on $p/tcp (port conflict or SELinux?)"
+    echo "⚠️ sshd not listening on $p/tcp (port conflict or SELinux?) — extra port only, install still OK"
   fi
 done
 if [ "$FAIL" = 1 ]; then

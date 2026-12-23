@@ -29,7 +29,7 @@ Domain ရှိရင် `bash install.sh --domain your.domain.com`၊ မရ�
 
 OS support: Ubuntu/Debian (apt) + AlmaLinux/Rocky/RHEL (dnf + EPEL) — installer က `/etc/os-release` ကနေ OS ကိုယ်တိုင် ခွဲတယ်၊ disk 500MB အောက်ဆို abort လုပ်တယ်၊ SELinux/firewalld ရှိရင် SSH port တွေ best-effort ဖွင့်ပေးတယ်၊ ပြီးရင် `menu --version` + sshd port listen စစ်ပြီးမှ ✅ SUCCESS ပြတယ် (မတက်ရင် ❌ FAILED)။ Alma8 Python 3.6 အတွက် code က 3.7+ feature (capture_output/text=) မသုံးထားဘူး။ Fresh VPS အသစ်မှာတော့ တကယ် မစမ်းရသေးဘူး — dry-run + OS detection unit test (`tests/`) ပဲ ရှိသေးတယ်။
 
-Installer က `/opt/illumoria-manager` ထဲ တင်ပြီး `/usr/local/bin/menu` symlink လုပ်တယ်။ ထပ်ခါထပ်ခါ run လည်း အဆင်ပြေတယ် (idempotent)။ sshd config ကို backup အရင်ယူပြီး managed group အတွက် drop-in config ထည့်တယ်။ SSH port တွေ: 22 / 2222 / 443။
+Installer က `/opt/illumoria-manager` ထဲ တင်ပြီး `/usr/local/bin/menu` symlink လုပ်တယ်။ ထပ်ခါထပ်ခါ run လည်း အဆင်ပြေတယ် (idempotent)။ sshd config ကို backup အရင်ယူပြီး managed group အတွက် drop-in config ထည့်တယ်။ SSH port တွေ: 22 အမြဲ၊ 2222/443 က free ဖြစ်မှ (တခြား service သုံးနေရင် skip လုပ်ပြီး ဘယ် service လဲ ပြတယ်)။
 
 Domain က install ချိန် `--domain` / env `ILLUMORIA_DOMAIN` နဲ့ ပေးနိုင်၊ မပေးရင် server IP သုံးတယ် (hardcode domain မရှိတော့ဘူး), SlowDNS NS က `dns.<domain>` (install ချိန် custom NS ပြောင်းရ)။
 
