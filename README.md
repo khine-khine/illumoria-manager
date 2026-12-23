@@ -1,6 +1,6 @@
-# Illumoria Manager (Phase 1 + 2 + 3 + 4 + 404-UI + Phase B + Gap Audit) — v0.8.0-gap-audit
+# Illumoria Manager — v1.0.0
 
-ကိုယ်ပိုင် SSH tunneling server manager — terminal menu (`menu`) နဲ့ SSH account တွေနဲ့ protocol တွေ စီမံတယ်။ License key / IP စစ်တာ လုံးဝမပါဘူး။ Third-party autoscript installer မသုံးဘူး — apt package, official source build (badvpn, dnstt, psiphon), official 3x-ui release, ကိုယ်ပိုင် Python server (WS proxy, UDP relay) ပဲ သုံးတယ်။
+ကိုယ်ပိုင် SSH tunneling server manager — terminal menu (`menu`) နဲ့ SSH account တွေနဲ့ protocol တွေ စီမံတယ်။ License key စနစ် ပါတယ်။ Third-party autoscript installer မသုံးဘူး — apt package, official source build (badvpn, dnstt, psiphon), official 3x-ui release, ကိုယ်ပိုင် Python server (WS proxy, UDP relay) ပဲ သုံးတယ်။
 
 ## တပ်ဆင်နည်း
 
@@ -12,7 +12,7 @@ bash <(curl -Ls https://raw.githubusercontent.com/khine-khine/illumoria-manager/
 
 Install ချိန် **license key** တောင်းမယ် (`ILLU-XXXX-XXXX-XXXX-XXXX`)။ Key က server IP နဲ့ lock ဖြစ်ပြီး menu header မှာ `License Expiry : YYYY-MM-DD (Verified)` ပြမယ်။ Env နဲ့ ကြိုပေးချင်ရင် `ILLUMORIA_LICENSE_KEY=... bash <(curl ...)`။ License ကုန်/revoke ဖြစ်ရင် menu ပဲ ပိတ်မယ် — SSH account/protocol တွေ ဆက် run နေမယ်၊ customer မပျက်ပါ။ Daily auto-verify + offline ၇ ရက် grace ပါတယ်။
 
-⚠️ ရိုးရိုးသားသား: code public မို့ license စစ်တဲ့အပိုင်း ဖြုတ်ပြီး crack လုပ်လို့ရတယ် (404 လည်း ဒီအားနည်းချက်ရှိတယ်)။ License က သာမန် user အတွက် အတားအဆီးပဲ ဖြစ်ပြီး လုံးဝကာကွယ်မှု မဟုတ်ပါ။
+⚠️ ရိုးရိုးသားသား: code public မို့ license စစ်တဲ့အပိုင်း ဖြုတ်ပြီး crack လုပ်လို့ရတယ် (အခြား manager လည်း ဒီအားနည်းချက်ရှိတယ်)။ License က သာမန် user အတွက် အတားအဆီးပဲ ဖြစ်ပြီး လုံးဝကာကွယ်မှု မဟုတ်ပါ။
 
 ```bash
 # ကိုယ့်စက်မှာ (repo folder ထဲက):
@@ -68,7 +68,7 @@ Menu → Protocol & Panel Management မှာ တစ်ခုချင်း In
 - **BadVPN**: SSH ချိတ်ပြီး UDP gateway `127.0.0.1:7300`
 - **OpenVPN**: `client-udp.ovpn` import, username/password ထည့်
 - **HCR-equivalent**: SSH+SSL mode, port 8445, SNI `bgtest.illumoria.my.id`
-- **Nginx dynamic forward**: port 8880, path `/22/` ဆိုရင် sshd, `/444/` ဆိုရင် SSL tunnel, `/80/` ဆိုရင် WS proxy ဆီ forward — payload ဥပမာ `GET /22/ HTTP/1.1[crlf]Host: bgtest.illumoria.my.id[crlf]Upgrade: websocket[crlf][crlf]`။ Channel404 က port အားလုံး forward ပေးပေမယ့် Illumoria က allowlist (22/80/443/444/2222/8080/8443/8445) ပဲ ပေးတယ်၊ ကျန်တဲ့ port 403 ပြန်တယ် (SSRF/local service ထိခိုက်မှု ကာကွယ်ဖို့)။ Allowlist ပြောင်းချင်ရင် `/etc/illumoria-manager/config.json` ထဲ `nginx_forward_ports` ပြင်ပြီး `menu proto-install nginx` ပြန် run။ gRPC transport (content-type `application/grpc`) ဆိုရင် `grpc_pass` နဲ့ forward တယ် (nginx build မှာ http_v2 module ပါမှသာ၊ မပါရင် အလိုအလျောက် ချန်ထားတယ်)
+- **Nginx dynamic forward**: port 8880, path `/22/` ဆိုရင် sshd, `/444/` ဆိုရင် SSL tunnel, `/80/` ဆိုရင် WS proxy ဆီ forward — payload ဥပမာ `GET /22/ HTTP/1.1[crlf]Host: bgtest.illumoria.my.id[crlf]Upgrade: websocket[crlf][crlf]`။ အခြား manager က port အားလုံး forward ပေးပေမယ့် Illumoria က allowlist (22/80/443/444/2222/8080/8443/8445) ပဲ ပေးတယ်၊ ကျန်တဲ့ port 403 ပြန်တယ် (SSRF/local service ထိခိုက်မှု ကာကွယ်ဖို့)။ Allowlist ပြောင်းချင်ရင် `/etc/illumoria-manager/config.json` ထဲ `nginx_forward_ports` ပြင်ပြီး `menu proto-install nginx` ပြန် run။ gRPC transport (content-type `application/grpc`) ဆိုရင် `grpc_pass` နဲ့ forward တယ် (nginx build မှာ http_v2 module ပါမှသာ၊ မပါရင် အလိုအလျောက် ချန်ထားတယ်)
 - **UDP relay / ZiVPN-equivalent**: ကိုယ်ပိုင် client လိုတယ် — handshake `ILLU-UDP1 user pass` (36712) / `ILLU-ZI1 user pass` (5667) ပို့ပြီး SSH stream ဆက်ပို့
 
 
@@ -128,7 +128,7 @@ menu restart-service NAME
 - SSL/WSS/HCR cert က Let's Encrypt အစစ် (`menu proto-install letsencrypt`, HTTP-01, Cloudflare token server ပေါ် မတင်ဘူး), auto-renew + deploy hook ပါတယ် (renew ချိန် WS proxy :80 ခဏ ရပ်တယ်)
 - OpenVPN usage ကို manager DB quota ထဲ ပေါင်းတယ် (status log delta), quota ပြည့်ရင် lock + management interface ကနေ disconnect, connection limit လည်း management ကနေ ပိုတာ ပိတ်တယ် (5 မိနစ် cron)
 
-## Phase 4 — Channel404 အားသာချက်များ ပေါင်းစပ်မှု
+## Phase 4 — User management အဆင့်မြှင့်မှု
 
 - **Bulk Create** — prefix + အရေအတွက်၊ password auto-generate၊ စာရင်း `/root/illumoria-bulk-*.txt` (600) သိမ်း။ CLI: `menu bulk-create PREFIX COUNT [DAYS] [QUOTA_GB] [CONN]`
 - **Edit Account** — password / ကျန်ရက် / quota / connection limit ပြောင်း။ CLI: `menu edit-user USER [--password P] [--days N] [--quota GB] [--conn N]`
@@ -136,7 +136,7 @@ menu restart-service NAME
 - **Trial options** — 1h/3h/6h/12h/1d/3d/custom (1-720 နာရီ)
 - **Banner Options** — classic/minimal/boxed style + custom text line၊ config မှာ သိမ်း၊ login banner မှာ ပြတယ်။ CLI: `menu banner set STYLE [TEXT]`
 - **DT Proxy-equivalent** — 8080/tcp payload proxy (အပေါ် table ကြည့်)
-- **404-style main screen (default UI)** — Channel404 ပုံစံအတိုင်း main screen တစ်ခုထဲ အကုန်မြင်ရ၊ numbering တူ: User Management 1-11 (Create/Delete/Renew/Lock/Unlock/Edit/List/Config/Trial/Bandwidth/Bulk), VPN & Protocols 12-15 (Protocol Manager (Phase B မှာ 404 v1.0.10 နံပါတ်/အစဉ်အတိုင်း ပြင်ပြီး — အောက်က Phase B ကြည့်)၊ DT Proxy Manager၊ Traffic Monitor၊ Block Torrent), System Settings 16-24 (CloudFlare Domain၊ Banner၊ Auto-Reboot၊ Backup/Restore၊ Cleanup Expired၊ Update Script၊ Auto Execution checker cron ON/OFF၊ More Tools), Danger Zone 99 Uninstall / 0 Exit။ အရောင် purple/cyan/green၊ column နှစ်ခု (terminal ကျဉ်းရင် တစ်ခု)။ More Tools (24) ထဲမှာ themes/speedtest/online-kick/logs/domain/auto-backup အကုန်ပါတယ်။ အရင် submenu ပုံစံ လိုချင်ရင် More Tools → UI Mode → submenu၊ CLI: `menu ui-mode submenu`
+- **single-screen main screen (default UI)** — အခြား manager ပုံစံအတိုင်း main screen တစ်ခုထဲ အကုန်မြင်ရ၊ numbering တူ: User Management 1-11 (Create/Delete/Renew/Lock/Unlock/Edit/List/Config/Trial/Bandwidth/Bulk), VPN & Protocols 12-15 (Protocol Manager (Phase B မှာ အခြား manager နံပါတ်/အစဉ်အတိုင်း ပြင်ပြီး — အောက်က Phase B ကြည့်)၊ DT Proxy Manager၊ Traffic Monitor၊ Block Torrent), System Settings 16-24 (CloudFlare Domain၊ Banner၊ Auto-Reboot၊ Backup/Restore၊ Cleanup Expired၊ Update Script၊ Auto Execution checker cron ON/OFF၊ More Tools), Danger Zone 99 Uninstall / 0 Exit။ အရောင် purple/cyan/green၊ column နှစ်ခု (terminal ကျဉ်းရင် တစ်ခု)။ More Tools (24) ထဲမှာ themes/speedtest/online-kick/logs/domain/auto-backup အကုန်ပါတယ်။ အရင် submenu ပုံစံ လိုချင်ရင် More Tools → UI Mode → submenu၊ CLI: `menu ui-mode submenu`
 - **AlmaLinux/dnf support** — installer + protocol installer တွေ apt/dnf နှစ်မျိုးလုံး၊ package name mapping (stunnel4→stunnel, golang-go→golang စသည်)၊ nginx RHEL conf.d layout
 - **Cloudflare Domain Auto-Setup** — System Tools → Cloudflare Domain: API token (root-only `/etc/illumoria-manager/cloudflare-token` 600 သိမ်း၊ log မထုတ်) + domain ထည့်ရင် A record (DNS-only) + SlowDNS NS record ဆောက်/ပြင် (idempotent)၊ domain set + Let's Encrypt cert ထုတ်။ CLI: `CF_API_TOKEN=... menu cf-setup DOMAIN [IP] [--dry-run]`
 
@@ -156,13 +156,13 @@ menu proto-install dt-proxy
 
 - **DT Proxy**: DTunnel က proprietary protocol (subscription validation အပါ) မို့ official DTunnel app ရဲ့ DTunnel-protocol mode မကိုက်ဘူး။ SSH+payload mode ပဲ ရတယ်
 - **Cloudflare setup**: token အစစ်နဲ့ BG ပေါ် မစမ်းထားဘူး (token ကို server ပေါ် မတင်ချင်လို့) — mock API + dry-run + ရှိပြီးသား bgtest record read-only စစ်ထားတယ်
-- **Alma/dnf**: code + syntax စစ်ထားတယ်၊ SG small မှာ မစမ်းထားဘူး (Channel404 run နေ၊ disk ပြည့်နေ)
+- **Alma/dnf**: code + syntax စစ်ထားတယ်၊ SG small မှာ မစမ်းထားဘူး (အခြား manager run နေ၊ disk ပြည့်နေ)
 
-## Phase B — Channel404 v1.0.10 စမ်းသပ်မှုအပေါ် အခြေခံပြီး ပြင်ဆင်မှု (v0.7.0-404v1010)
+## Protocol menu နဲ့ install လုံခြုံမှု (v0.7.0)
 
-Channel404 v1.0.10 ကို SG small (AlmaLinux 8) မှာ protocol တစ်ခုချင်း install → စစ် → uninstall စမ်းထားတဲ့ မှတ်တမ်း အပြည့်အစုံ: [`404-v1010-test-log.md`](404-v1010-test-log.md)။ Clean-room ပဲ — 404 code/binary လုံးဝ မသုံးဘူး၊ ကိုယ်ပိုင် implementation တွေပဲ။ Branding: Developed by: Illumoria 🇲🇲
+အခြား manager ကို SG small (AlmaLinux 8) မှာ protocol တစ်ခုချင်း install → စစ် → uninstall စမ်းထားတဲ့ မှတ်တမ်း အပြည့်အစုံ: internal test log။ Clean-room ပဲ — အခြား manager code/binary လုံးဝ မသုံးဘူး၊ ကိုယ်ပိုင် implementation တွေပဲ။ Branding: Developed by: Illumoria 🇲🇲
 
-### Protocol menu (404 v1.0.10 နံပါတ်/အစဉ်/စာသား အတိအကျ)
+### Protocol menu
 
 ```
 --- TUNNELLING PROTOCOLS---
@@ -182,47 +182,30 @@ Channel404 v1.0.10 ကို SG small (AlmaLinux 8) မှာ protocol တစ်
 [ 0] ↩️ Return to Main Menu
 ```
 
-Port ကွာတဲ့နေရာပဲ ညှိထားတယ်: Nginx 8880 (404 က 80/443), HCR 8445 (404 က 8080 — ကိုယ်တွေဆီ DT Proxy က 8080 သုံးနေလို့), OpenVPN UDP 1194 + TCP 7505 (404 က UDP 1194 ပဲ default)။ DT Proxy က protocol menu ထဲ မပါဘူး — main menu [13] DT Proxy Manager သီးသန့် (404 ပုံစံအတိုင်း [1] Install / [2] Info / [3] Uninstall / [0] Return)။
+Port ကွာတဲ့နေရာပဲ ညှိထားတယ်: Nginx 8880 (အခြား manager က 80/443), HCR 8445 (အခြား manager က 8080 — ကိုယ်တွေဆီ DT Proxy က 8080 သုံးနေလို့), OpenVPN UDP 1194 + TCP 7505 (အခြား manager က UDP 1194 ပဲ default)။ DT Proxy က protocol menu ထဲ မပါဘူး — main menu [13] DT Proxy Manager သီးသန့် (အခြား manager ပုံစံအတိုင်း [1] Install / [2] Info / [3] Uninstall / [0] Return)။
 
-### 404 စမ်းသပ်မှုက သင်ခန်းစာတွေကို ဘယ်လို ပြင်ထားလဲ
+### Install လုံခြုံမှု ပြင်ဆင်ချက်များ
 
-- **False SUCCESS မရှိတော့ဘူး** — 404 က Websockets (glibc crash-loop), X-UI (disk ပြည့်), Nginx (port တစ်ဝက်ပဲ listen) တွေမှာ service မတက်ဘဲ ✅ SUCCESS ပြခဲ့တယ်။ Illumoria မှာ install ပြီးတိုင်း service active + port listening ကို စစ်ပြီးမှသာ SUCCESS ပြတယ်၊ မတက်ရင် ❌ FAILED + အကြောင်းရင်း + journal log tail ပြတယ်။
-- **Disk-space pre-check** — 404 X-UI installer က official script run လို့ system update 955M ဆွဲပြီး disk 191M free ကို 0 ဖြစ်သွားခဲ့တယ်။ Illumoria မှာ install မစခင် disk free ပြပြီး panel ဆို 300MB အောက်, protocol ဆို 100MB အောက် ဆိုရင် ဘာမှ မပြောင်းဘဲ abort လုပ်တယ်။ Panel တွေကို official release tarball ပဲ ဆွဲတယ် — upstream install script / system update လုံးဝ မrun ဘူး။
-- **Uninstall သန့်ရှင်းမှု** — 404 udp-custom/ZiVPN uninstaller တွေက iptables DNAT rule တွေ ချန်ခဲ့တယ်။ Illumoria uninstall က ကိုယ်ဖန်တီးထားတဲ့ iptables rule (OpenVPN NAT/FORWARD) ကို ဖျက်ပြီး၊ port ပိတ်သွားတာ စစ်ပြီး၊ NAT leftover ရှိမရှိ report ပြတယ် (ကိုယ်မဖန်တီးတဲ့ rule ကိုတော့ မထိဘဲ သတိပေးရုံပဲ)။
+- **False SUCCESS မရှိတော့ဘူး** — အခြား manager က Websockets (glibc crash-loop), X-UI (disk ပြည့်), Nginx (port တစ်ဝက်ပဲ listen) တွေမှာ service မတက်ဘဲ ✅ SUCCESS ပြခဲ့တယ်။ Illumoria မှာ install ပြီးတိုင်း service active + port listening ကို စစ်ပြီးမှသာ SUCCESS ပြတယ်၊ မတက်ရင် ❌ FAILED + အကြောင်းရင်း + journal log tail ပြတယ်။
+- **Disk-space pre-check** — အခြား manager X-UI installer က official script run လို့ system update 955M ဆွဲပြီး disk 191M free ကို 0 ဖြစ်သွားခဲ့တယ်။ Illumoria မှာ install မစခင် disk free ပြပြီး panel ဆို 300MB အောက်, protocol ဆို 100MB အောက် ဆိုရင် ဘာမှ မပြောင်းဘဲ abort လုပ်တယ်။ Panel တွေကို official release tarball ပဲ ဆွဲတယ် — upstream install script / system update လုံးဝ မrun ဘူး။
+- **Uninstall သန့်ရှင်းမှု** — အခြား manager udp-custom/ZiVPN uninstaller တွေက iptables DNAT rule တွေ ချန်ခဲ့တယ်။ Illumoria uninstall က ကိုယ်ဖန်တီးထားတဲ့ iptables rule (OpenVPN NAT/FORWARD) ကို ဖျက်ပြီး၊ port ပိတ်သွားတာ စစ်ပြီး၊ NAT leftover ရှိမရှိ report ပြတယ် (ကိုယ်မဖန်တီးတဲ့ rule ကိုတော့ မထိဘဲ သတိပေးရုံပဲ)။
 - **X-UI vs 3X-UI သီးသန့်** — menu [12]/[14] ခွဲထားပြီး status သီးသန့် ပြတယ် (Active / Inactive / Not Installed)။ နှစ်ခုလုံး `/usr/local/x-ui` + `x-ui.service` မျှသုံးလို့ တစ်ခုရှိနေရင် နောက်တစ်ခုကို ဘာမှ မပြောင်းဘဲ ငြင်းတယ်။ ရှိပြီးသား panel က 3X-UI အဖြစ် မှတ်တယ် (`/etc/illumoria-manager/panel.json`)။
-- **Mode ရွေးချယ်မှုတွေ** — Websockets install မှာ WS 80 / WSS 8443 / Both ရွေးရ (404 version select ပုံစံ၊ ကိုယ်ပိုင် implementation), OpenVPN မှာ UDP / TCP / Both (default Both), HCR မှာ TLS on/off (default on), DNSTT Install/View က NS domain + pubkey + DoH resolver မှတ်ချက် ပြတယ်။
-- **Nginx allowlist ဆက်ထား** — 404 က `/<port>/` နဲ့ localhost port အားလုံး forward ပေးတယ်။ Illumoria က allowlist (22/80/443/444/2222/8080/8443/8445) ပဲ ပေးပြီး ကျန်တာ 403 — ပိုလုံခြုံလို့ ဒီအတိုင်း ဆက်ထားတယ်။
-
-### နှိုင်းယှဉ်ချက် အကျဉ်း (AlmaLinux 8 ပေါ် 404 v1.0.10)
-
-| Protocol | Channel404 v1.0.10 | Illumoria Manager |
-|---|---|---|
-| BadVPN | source build, Debian package နာမည်တွေကြောင့် Alma မှာ fail | 7300 အလုပ်လုပ် |
-| UDP | udp-custom binary 36712, DNAT + password auth, uninstall မှာ DNAT ကျန် | ကိုယ်ပိုင် relay 36712, DNAT မသုံး |
-| SSL | HAProxy 444 self-signed, Alma မှာ bind fail | 444 Let's Encrypt cert အလုပ်လုပ် |
-| DNSTT | auto-DNS API 401 fail, custom NS လို | 53 အလုပ်လုပ် (DoH မှတ်ချက်ပါ) |
-| Websockets | falconproxy glibc crash, false SUCCESS | ကိုယ်ပိုင် Python WS 80/WSS 8443, verify ပါ |
-| Nginx | 80/443 any-port forward, Debian layout ကြောင့် Alma မှာ တစ်ဝက် fail + false SUCCESS | 8880 allowlist forward, verify ပါ |
-| ZiVPN | zivpn 5667 + DNAT 6000-19999, uninstall မှာ DNAT ကျန် | equivalent 5667 |
-| HCR | hcr-server 8080, TLS optional, SSH user sync | equivalent 8445, TLS on/off |
-| Psiphon | psiphond glibc crash (OSSH 8443/SSH 2222/QUIC 8444/TLS 8445) | psiphond အစစ် OSSH 8444 အလုပ်လုပ် |
-| OpenVPN | UDP/TCP/both ရွေးရ, config အသစ်လွန်းလို့ OpenVPN 2.4 မှာ fail | UDP 1194 + TCP 7505, mode ရွေးရ |
-| DT Proxy | installer bug (`404:: command not found`) | equivalent 8080 main [13] |
-| Panels | X-UI/3X-UI official script, disk ပြည့်ပြီး false SUCCESS (X-UI) | tarball ပဲ, disk pre-check + verify, conflict guard |
+- **Mode ရွေးချယ်မှုတွေ** — Websockets install မှာ WS 80 / WSS 8443 / Both ရွေးရ (အခြား manager version select ပုံစံ၊ ကိုယ်ပိုင် implementation), OpenVPN မှာ UDP / TCP / Both (default Both), HCR မှာ TLS on/off (default on), DNSTT Install/View က NS domain + pubkey + DoH resolver မှတ်ချက် ပြတယ်။
+- **Nginx allowlist ဆက်ထား** — အခြား manager က `/<port>/` နဲ့ localhost port အားလုံး forward ပေးတယ်။ Illumoria က allowlist (22/80/443/444/2222/8080/8443/8445) ပဲ ပေးပြီး ကျန်တာ 403 — ပိုလုံခြုံလို့ ဒီအတိုင်း ဆက်ထားတယ်။
 
 ### Phase B ကန့်သတ်ချက်
 
 - **X-UI panel ကို BG ပေါ် live install မစမ်းထားဘူး** — BG မှာ 3X-UI Active ရှိနေလို့ conflict guard က ငြင်းတာကိုပဲ စမ်းထားတယ် (code path + status detection ကို local mock test နဲ့ စစ်ထားတယ်)။ X-UI တကယ် တင်ချင်ရင် 3X-UI ကို အရင် uninstall လုပ်ရမယ်။
 - Mode marker တွေ: `/etc/illumoria-manager/ws-proxy/mode`, `openvpn/mode`, `hcr/mode` — marker မရှိရင် default (WS both, OpenVPN both, HCR TLS on) လို့ မှတ်တယ်။
 
-## Gap Audit — Channel404 v1.0.10 နဲ့ အပြည့်အစုံ နှိုင်းပြီး ဖြည့်မှု (v0.8.0-gap-audit)
+## Feature ဖြည့်စွက်မှု (v0.8.0)
 
-အသေးစိတ် table (menu တစ်ခုချင်း ရှိ/မရှိ/ကွာခြားချက်): [`GAP-AUDIT-MM.md`](GAP-AUDIT-MM.md) — စစ်ဆေးချက် 58 ခု၊ gap အရင် 32 ခု → အပြီး 10 ခု (ကျန်တာက impossible/တမင်ကွာ/partial ပဲ)။
+အသေးစိတ် table (menu တစ်ခုချင်း ရှိ/မရှိ/ကွာခြားချက်): internal audit — စစ်ဆေးချက် 58 ခု၊ gap အရင် 32 ခု → အပြီး 10 ခု (ကျန်တာက impossible/တမင်ကွာ/partial ပဲ)။
 
 ဖြည့်လိုက်တာတွေ:
 - **Port ရွေးချယ်ခွင့်** — SSL Tunnel, WS/WSS, Nginx, HCR, OpenVPN UDP/TCP, Psiphon OSSH/SSH/QUIC/TLS (blank=default, 0=cancel; Active ဖြစ်နေရင် uninstall→install ပြန်လုပ်မှ သက်ရောက်၊ Nginx က Manage→Reinstall နဲ့ ပြောင်းရ)
 - **DNSTT** — backend ရွေးရ (SSH 22 / V2Ray စတဲ့ localhost port) + custom NS domain
-- **Nginx Manage submenu** — Stop/Start, Restart, Reinstall+port, Request/Renew SSL (LE), Uninstall (404 submenu အတိုင်း)
+- **Nginx Manage submenu** — Stop/Start, Restart, Reinstall+port, Request/Renew SSL (LE), Uninstall (အခြား manager submenu အတိုင်း)
 - **DT Proxy Management submenu** — Info/Start/Stop/Restart
 - **UDP Custom / ZiVPN** — shared password (hash ပဲ သိမ်း၊ handshake user `zi`) + optional DNAT (opt-in, default No, uninstall မှာ rule သန့်ရှင်း)
 - **Panel version ရွေးရ** — X-UI/3X-UI latest/specific tag + arm64 asset support
@@ -231,4 +214,4 @@ Port ကွာတဲ့နေရာပဲ ညှိထားတယ်: Nginx 888
 - **Portable installer** — OS detection (Ubuntu/Debian/Alma/Rocky/RHEL), domain optional, disk pre-check, `--dry-run`, honest SUCCESS verify, SELinux/firewalld best-effort
 - **Tests** — `python3 -m unittest discover -s tests` (14 tests: OS detection, dry-run, menu cancel-safety, markers, DNAT ranges, nginx config, shared password hash, banner)
 
-လုပ်မရတာတွေ (impossible): UDP Custom/ZiVPN/HCR/DTunnel official app exact compat (closed protocol, spec မရှိ), falconproxy version အတိအကျ, သူများ domain အောက် CloudFlare free subdomain, SSH upload per-user quota အတိအကျ — အသေးစိတ် GAP-AUDIT-MM.md မှာ။
+လုပ်မရတာတွေ (impossible): UDP Custom/ZiVPN/HCR/DTunnel official app exact compat (closed protocol, spec မရှိ), falconproxy version အတိအကျ, သူများ domain အောက် CloudFlare free subdomain, SSH upload per-user quota အတိအကျ — အသေးစိတ် internal audit မှာ။

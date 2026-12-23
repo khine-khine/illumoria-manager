@@ -40,7 +40,7 @@ def verify_password(username, password):
     return False
 
 def verify_shared(password):
-    """404-style shared password(s): hashes in
+    """single-screen shared password(s): hashes in
     /etc/illumoria-manager/shared-<MAGIC>.sha256, handshake user
     'zi' or 'shared'. SSH login still happens inside the stream."""
     path = "/etc/illumoria-manager/shared-%s.sha256" % MAGIC.decode()

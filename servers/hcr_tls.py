@@ -6,7 +6,7 @@ spec; official HCR clients will not connect here. This equivalent covers
 the same use case: TLS-wrapped SSH on a dedicated port with a real
 (Let's Encrypt) certificate and SNI hostname.
 Usage: hcr_tls.py PORT CERT KEY   (CERT=none KEY=none => plain TCP,
-404-style TLS-off mode)
+single-screen TLS-off mode)
 """
 import socket, ssl, sys, threading
 

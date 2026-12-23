@@ -6,13 +6,13 @@ Each protocol: systemd unit(s) named illumoria-*, config under
 apt packages, official source builds (badvpn, dnstt), official X-UI /
 3X-UI release tarballs, and own Python servers for WS proxy / UDP relay.
 
-Phase B (Channel404 v1.0.10 test findings, see 404-v1010-test-log.md):
+Phase B (reference manager test findings, see reference-v1010-test-log.md):
 disk-space pre-check before install, honest post-install verification
-(port listening + service active, else FAILED + log tail — 404 showed
+(port listening + service active, else FAILED + log tail — reference showed
 false SUCCESS for WS/X-UI/Nginx), uninstall verification + iptables
-cleanup (404 uninstallers left DNAT rules behind), X-UI vs 3X-UI as
+cleanup (reference uninstallers left DNAT rules behind), X-UI vs 3X-UI as
 separate panels with conflict guard, WS/OpenVPN mode select, HCR TLS
-on/off. Clean-room: no Channel404 code or binaries.
+on/off. Clean-room: no reference manager code or binaries.
 """
 import os, secrets, shutil, socket, string, subprocess, sys, time
 
@@ -46,7 +46,7 @@ PROTOCOLS = [
 ]
 PLACEHOLDERS = set()
 PANELS = ("x-ui", "3x-ui")
-# Phase B: minimum free disk before install (404's X-UI script filled a
+# Phase B: minimum free disk before install (reference's X-UI script filled a
 # 191M-free disk with a 955M system update and still claimed SUCCESS).
 DISK_MIN_MB = {"panel": 300, "protocol": 100}
 
@@ -438,7 +438,7 @@ def _iptables(args):
                           stderr=subprocess.PIPE, universal_newlines=True)
 
 def cleanup_openvpn_iptables():
-    """Delete the NAT/FORWARD rules install_openvpn created (404's
+    """Delete the NAT/FORWARD rules install_openvpn created (reference's
     uninstallers left DNAT rules behind; ours must not)."""
     iface = _default_iface()
     removed = 0
@@ -571,7 +571,7 @@ def _dnat_ranges(exclude, lo=1, hi=65535):
     return ranges
 
 def dnat_apply(tag, target_port, exclude, lo=1, hi=65535):
-    """Optional 404-style UDP DNAT into a relay port. Opt-in only:
+    """Optional single-screen UDP DNAT into a relay port. Opt-in only:
     it shadows other UDP services in the range."""
     iface = _default_iface()
     added = 0
@@ -722,7 +722,7 @@ def dnstt_pubkey():
 
 # --------------------------------------------------------------- ws proxy
 def install_ws_proxy(mode="both", ws_port_=None, wss_port_=None):
-    """404-style version/mode select, own implementation: WS 80 plain,
+    """single-screen version/mode select, own implementation: WS 80 plain,
     WSS 8443 TLS, or both (default)."""
     if mode not in ("ws", "wss", "both"):
         raise ValueError("ws mode must be ws|wss|both")
@@ -760,7 +760,7 @@ NGINX_FORWARD_DEFAULT = [22, 80, 443, 444, 2222, 8080, 8443, 8445]
 def nginx_forward_ports():
     """Allowlist for dynamic /<port>/ forward, from manager config.
 
-    Channel404 forwards to ANY local port; we restrict to our own
+    reference manager forwards to ANY local port; we restrict to our own
     protocol ports (config key nginx_forward_ports in config.json)."""
     try:
         import json
@@ -816,7 +816,7 @@ def nginx_config(port=None):
         proxy_send_timeout 86400s;
         proxy_buffering off;
     }
-    # Dynamic forward (Channel404-style): /<port>/... -> 127.0.0.1:<port>
+    # Dynamic forward (single-screen): /<port>/... -> 127.0.0.1:<port>
     # Allowlist only (%s); other ports get 403. Edit
     # nginx_forward_ports in %s/config.json, then reinstall nginx.
     location ~ ^/(?<fwdport>\\d+)/(?<fwdpath>.*)$ {
@@ -882,7 +882,7 @@ def _default_iface():
     return out[out.index("dev") + 1] if "dev" in out else "eth0"
 
 def install_openvpn(mode="both", udp_port=None, tcp_port=None):
-    """404-style protocol choice: udp | tcp | both (default both,
+    """single-screen protocol choice: udp | tcp | both (default both,
     the pre-Phase-B behaviour)."""
     if mode not in ("udp", "tcp", "both"):
         raise ValueError("openvpn mode must be udp|tcp|both")
@@ -1014,7 +1014,7 @@ def uninstall_openvpn():
 
 # ------------------------------------------------------- panels x-ui/3x-ui
 # Clean install from the official release tarball only — never the
-# upstream install script (404 ran it: a 955M system update filled the
+# upstream install script (reference ran it: a 955M system update filled the
 # disk, then it still claimed SUCCESS). Random port + credentials,
 # stored root-only. The two panels share /usr/local/x-ui and the
 # x-ui.service unit, so installing one while the other exists is
@@ -1143,7 +1143,7 @@ def uninstall_zivpn():
     return "ZiVPN-equivalent removed, %d DNAT rule(s) removed" % n
 
 def install_hcr(tls=True, port=None):
-    """404-style TLS on/off (404 default off on 8080; ours stays on
+    """single-screen TLS on/off (reference default off on 8080; ours stays on
     8445 because DT Proxy uses 8080, TLS on by default)."""
     port = _check_port(port or hcr_port(), "HCR port")
     _write_marker("hcr/port", str(port))
@@ -1355,7 +1355,7 @@ def info(name):
     if name == "nginx":
         ports = nginx_forward_ports()
         lines.append("Dynamic forward: /<port>/... -> 127.0.0.1:<port> "
-                     "(Channel404-style, but allowlist only: %s; "
+                     "(single-screen, but allowlist only: %s; "
                      "other ports 403)"
                      % ",".join(str(p) for p in ports))
         lines.append("Allowlist edit: nginx_forward_ports in %s/config.json, "

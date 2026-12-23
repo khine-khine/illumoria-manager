@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """DT Proxy-equivalent: HTTP payload / CONNECT proxy -> SSH.
 
-Channel404's DT Proxy serves the DTunnel app (proprietary DTunnel
+reference manager's DT Proxy serves the DTunnel app (proprietary DTunnel
 protocol, subscription-validated). This equivalent accepts the common
 payload shapes tunnel apps send (HTTP GET upgrade payload, CONNECT,
 plain SSH) on one port and relays to local SSH. Official DTunnel app

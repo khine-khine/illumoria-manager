@@ -1,5 +1,5 @@
 """Phase 4: bulk create, edit user, client config, banner options,
-Cloudflare domain auto-setup. Merges Channel404's best user features."""
+Cloudflare domain auto-setup. Merges reference manager's best user features."""
 import json, os, secrets, string, subprocess, time, urllib.request, urllib.error
 from . import db, system, tools, users
 

@@ -14,7 +14,7 @@ DEFAULTS = {
     "ui_mode": "single",
     "banner_style": "classic",
     "banner_text": "",
-    # Nginx dynamic /<port>/ forward allowlist (Channel404 allows any
+    # Nginx dynamic /<port>/ forward allowlist (reference manager allows any
     # port; we restrict to our own protocol ports by default).
     "nginx_forward_ports": [22, 80, 443, 444, 2222, 8080, 8443, 8445],
 }
@@ -117,7 +117,7 @@ def traffic_report():
             lines.append(fmt("Total", total))
         except ValueError:
             lines.append("vnstat: unparseable output")
-    # 404 Traffic Monitor (Lite): since-boot totals + vnstat logs
+    # reference Traffic Monitor (Lite): since-boot totals + vnstat logs
     try:
         rx, tx = _proc_net_dev(iface)
         lines.append("Since boot RX %s | TX %s | Total %s" % (

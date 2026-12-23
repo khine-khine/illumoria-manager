@@ -1,7 +1,7 @@
 import getpass, os, re, shutil, subprocess, sys, time, unicodedata
 from . import backup, db, license as lic, phase4, protocols, quota, system, tools, users
 
-VERSION = "v0.9.0-license"
+VERSION = "v1.0.0"
 # old color name -> theme role
 _ROLE = {"purple": "banner", "cyan": "title", "yellow": "accent",
          "green": "menu", "red": "error", "blue": "line", "dim": "dim"}
@@ -511,7 +511,7 @@ def _ask_yn(label, default="n"):
     return sel in ("y", "yes")
 
 def _install_opts(name):
-    """404-style install prompts. Returns opts dict, or None to cancel.
+    """single-screen install prompts. Returns opts dict, or None to cancel.
     Blank = labelled default, 0 = cancel."""
     if name == "ws-proxy":
         print("Select Websockets Proxy version/mode (own implementation):")
@@ -690,7 +690,7 @@ def _protocol_action(name, verb):
         print(c("red", "\u274c %s" % e))
 
 def _nginx_manage():
-    """404 Nginx submenu: stop/start, restart, reinstall+port,
+    """reference Nginx submenu: stop/start, restart, reinstall+port,
     SSL request/renew, uninstall."""
     while True:
         print(protocols.info("nginx"))
@@ -737,11 +737,11 @@ def _nginx_manage():
             print(c("red", "❌ %s" % e))
         pause()
 
-# (number, emoji, label, protocol name, verb) in exact Channel404
+# (number, emoji, label, protocol name, verb) in exact reference manager
 # v1.0.10 screen order (Phase A test log): 1-11, 16/17 ZiVPN, 22/23
 # HCR, 18-21 Psiphon/OpenVPN, panels 12-15 last. Ports adapted where
 # ours differ: Nginx 8880, HCR 8445 (DT uses 8080), OpenVPN 1194+7505.
-# DT Proxy is NOT here — it lives on main menu [13], like 404.
+# DT Proxy is NOT here — it lives on main menu [13], like reference.
 _PROTOCOL_ROWS = [
     (1, "\U0001F680", "Install badvpn (UDP 7300)", "badvpn", "install"),
     (2, "\U0001F5D1\uFE0F", "Uninstall badvpn", "badvpn", "uninstall"),
@@ -771,7 +771,7 @@ _PANEL_ROWS = [
 ]
 
 def protocol_menu():
-    """404 v1.0.10-style single column, header repeated, status
+    """reference-style single column, header repeated, status
     right-aligned. Panels show (Not Installed) when absent."""
     by_num = {r[0]: r for r in _PROTOCOL_ROWS + _PANEL_ROWS}
     while True:
@@ -818,7 +818,7 @@ def protocol_menu():
             print(c("red", "Invalid option"))
 
 def dt_proxy_menu():
-    """Main menu [13], 404-style numbering 1/2/3/0."""
+    """Main menu [13], single-screen numbering 1/2/3/0."""
     while True:
         header()
         print()
@@ -942,7 +942,7 @@ def auto_backup_flow():
         print(c("red", "❌ %s" % e))
 
 def system_menu():
-    """More Tools: extras not on the 404 main screen."""
+    """More Tools: extras not on the reference main screen."""
     while True:
         cfg = tools.load_config()
         header()
@@ -1091,7 +1091,7 @@ _FLOW_TITLES = {
 }
 
 def _single_screen_menu():
-    """404-style main screen: every category numbered on one screen."""
+    """single-screen main screen: every category numbered on one screen."""
     actions = _main_actions()
     while True:
         header()
