@@ -34,6 +34,7 @@ def usage():
     print("       menu banner [set STYLE [TEXT...]]")
     print("       menu ui-mode [submenu|single]")
     print("       menu license-activate KEY | license-status | license-verify")
+    print("       menu update [--yes]   (auto-update, no git needed)")
     print("       menu cf-setup DOMAIN [IP] [--dry-run]  (token via CF_API_TOKEN env)")
 
 def main(argv):
@@ -220,6 +221,8 @@ def main(argv):
                                        dry_run=dry))
         except Exception as e:
             print("ERROR: %s" % e); return 1
+    elif cmd == "update":
+        return 0 if menu.tarball_update(confirm="--yes" not in args) else 1
     elif cmd == "license-activate" and args:
         ok, msg = lic.activate(args[0]); print(msg); return 0 if ok else 1
     elif cmd == "license-status":

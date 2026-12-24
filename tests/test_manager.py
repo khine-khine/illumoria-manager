@@ -305,3 +305,51 @@ class TestClientConfig(unittest.TestCase):
                                     domain="example.com", base=d)
         self.assertIn("SlowDNS     : NS dns.example.com", text)
         self.assertIn("abc123pubkey", text)
+
+
+class TestTarballUpdate(unittest.TestCase):
+    def _run_update(self, curl_rc, make_tarball=None):
+        calls = []
+        real_run = subprocess.run
+        def fake_run(cmd, **kw):
+            calls.append(cmd)
+            if cmd[0] == "curl":
+                if make_tarball:
+                    make_tarball(cmd[cmd.index("-o") + 1])
+                return subprocess.CompletedProcess(cmd, curl_rc)
+            if cmd[0] == "tar":
+                return real_run(cmd, **kw)
+            return subprocess.CompletedProcess(cmd, 0)
+        with mock.patch.object(menu.subprocess, "run", side_effect=fake_run):
+            ok = menu.tarball_update(confirm=False)
+        return ok, calls
+
+    def test_download_failure_keeps_old(self):
+        ok, calls = self._run_update(curl_rc=22)
+        self.assertFalse(ok)
+        self.assertEqual([c[0] for c in calls], ["curl"])  # install never run
+
+    def test_invalid_package_keeps_old(self):
+        def junk(path):
+            with open(path, "wb") as f:
+                f.write(b"not a tarball")
+        ok, calls = self._run_update(curl_rc=0, make_tarball=junk)
+        self.assertFalse(ok)
+        self.assertNotIn("bash", [c[0] for c in calls])
+
+    def test_success_runs_installer(self):
+        import tarfile, io
+        def make(path):
+            with tarfile.open(path, "w:gz") as tf:
+                for name, body in [
+                        ("illumoria-manager-main/install.sh", "#!/bin/bash\n"),
+                        ("illumoria-manager-main/manager.py", "# x\n"),
+                        ("illumoria-manager-main/app/menu.py",
+                         'VERSION = "v9.9.9"\n')]:
+                    data = body.encode()
+                    info = tarfile.TarInfo(name)
+                    info.size = len(data)
+                    tf.addfile(info, io.BytesIO(data))
+        ok, calls = self._run_update(curl_rc=0, make_tarball=make)
+        self.assertTrue(ok)
+        self.assertEqual([c[0] for c in calls], ["curl", "tar", "bash"])

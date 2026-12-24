@@ -1,4 +1,4 @@
-import getpass, os, re, shutil, subprocess, sys, time, unicodedata
+import getpass, os, re, shutil, subprocess, sys, tempfile, time, unicodedata
 from . import backup, db, license as lic, phase4, protocols, quota, system, tools, users
 
 VERSION = "v1.0.0"
@@ -372,16 +372,77 @@ def cleanup_expired_flow():
     for u in expired:
         print(users.delete_user(u["username"])[1])
 
+UPDATE_URL = ("https://codeload.github.com/khine-khine/illumoria-manager"
+              "/tar.gz/refs/heads/main")
+
+def _version_in(src_dir):
+    try:
+        with open(os.path.join(src_dir, "app", "menu.py")) as f:
+            m = re.search(r'^VERSION = "([^"]+)"', f.read(), re.M)
+        return m.group(1) if m else "?"
+    except Exception:
+        return "?"
+
+def tarball_update(confirm=True):
+    """Auto-update without git: download latest main tarball, extract to
+    temp, run its install.sh (idempotent: DB/users/protocols/license/
+    domain kept). Download/extract failure keeps the old version —
+    nothing is overwritten until a valid new tree is in hand."""
+    url = os.environ.get("ILLUMORIA_UPDATE_URL", UPDATE_URL)
+    print("Current version: " + VERSION)
+    print("Update source: " + url)
+    if confirm and ask("Type YES to download + update (sshd restarts briefly)") != "YES":
+        print("Cancelled."); return False
+    tmp = tempfile.mkdtemp(prefix="illumoria-update-")
+    try:
+        tarball = os.path.join(tmp, "repo.tar.gz")
+        print("Downloading latest version...")
+        r = subprocess.run(["curl", "-fL", "--progress-bar",
+                            "--connect-timeout", "15", "--max-time", "300",
+                            "-o", tarball, url])
+        if r.returncode != 0 or not os.path.isfile(tarball) \
+                or os.path.getsize(tarball) == 0:
+            print(c("red", "❌ Download failed — old version " + VERSION
+                    + " kept, nothing changed."))
+            return False
+        print("Downloaded %s. Extracting..." % system.fmt_bytes(os.path.getsize(tarball)))
+        r = subprocess.run(["tar", "-xzf", tarball, "-C", tmp],
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                           universal_newlines=True)
+        src = None
+        if r.returncode == 0:
+            for name in sorted(os.listdir(tmp)):
+                d = os.path.join(tmp, name)
+                if os.path.isdir(d) and os.path.isfile(os.path.join(d, "install.sh")) \
+                        and os.path.isfile(os.path.join(d, "manager.py")) \
+                        and os.path.isdir(os.path.join(d, "app")):
+                    src = d; break
+        if not src:
+            print(c("red", "❌ Extract failed / invalid package — old version "
+                    + VERSION + " kept, nothing changed."))
+            return False
+        new_version = _version_in(src)
+        print("Version: %s -> %s" % (VERSION, new_version))
+        print("Installing update (DB/users/protocols/license/domain kept)...")
+        r = subprocess.run(["bash", os.path.join(src, "install.sh")])
+        if r.returncode != 0:
+            print(c("red", "❌ install.sh failed (exit %d) — check output above."
+                    % r.returncode))
+            return False
+        after = _version_in("/opt/illumoria-manager")
+        print(c("green", "✅ Updated: %s -> %s. Restart menu to load new version."
+                % (VERSION, after)))
+        return True
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
 def update_flow():
     candidates = [os.environ.get("ILLUMORIA_SRC", ""), "/opt/illumoria-manager",
                   "/root/illumoria-manager", os.path.expanduser("~/illumoria-manager")]
     repo = next((d for d in candidates if d and os.path.isdir(os.path.join(d, ".git"))), None)
     if not repo:
-        print(c("yellow", "No git checkout found on this server."))
-        print("Update manually:")
-        print("  git clone https://github.com/khine-khine/illumoria-manager.git")
-        print("  cd illumoria-manager && bash install.sh")
-        print("(install.sh keeps DB/users/protocols; sshd restarts briefly)")
+        # One-click installs have no git checkout: tarball auto-update.
+        tarball_update()
         return
     print("Git checkout: " + repo)
     r = subprocess.run(["git", "-C", repo, "fetch", "--quiet"],

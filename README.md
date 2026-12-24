@@ -212,7 +212,7 @@ Port ကွာတဲ့နေရာပဲ ညှိထားတယ်: Nginx 888
 - **UDP Custom / ZiVPN** — shared password (hash ပဲ သိမ်း၊ handshake user `zi`) + optional DNAT (opt-in, default No, uninstall မှာ rule သန့်ရှင်း)
 - **Panel version ရွေးရ** — X-UI/3X-UI latest/specific tag + arm64 asset support
 - **Banner** — multiline paste + preview; **Traffic** — since-boot + vnstat daily/monthly log; **Client config** — Nginx/HCR/UDP/ZiVPN line အစုံ
-- **Update** — update ရှိမရှိ အရင်စစ်; **Uninstall** — DB/config purge ရွေးခွင့်; **Checker cron** — 5-min → 1-min; **UDP usage** — quota ထဲ နှစ်ဖက်လုံး merge
+- **Update Script [22]** — git မလိုဘူး: GitHub main tarball download → extract → install.sh update mode (DB/users/protocols/license/domain မပျက်); download fail ရင် version အဟောင်း မထိဘူး; CLI: `menu update [--yes]`; **Uninstall** — DB/config purge ရွေးခွင့်; **Checker cron** — 5-min → 1-min; **UDP usage** — quota ထဲ နှစ်ဖက်လုံး merge
 - **Portable installer** — OS detection (Ubuntu/Debian/Alma/Rocky/RHEL), domain optional, disk pre-check, `--dry-run`, honest SUCCESS verify, SELinux/firewalld best-effort
 - **Tests** — `python3 -m unittest discover -s tests` (14 tests: OS detection, dry-run, menu cancel-safety, markers, DNAT ranges, nginx config, shared password hash, banner)
 
