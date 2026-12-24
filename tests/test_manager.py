@@ -244,3 +244,64 @@ class LicenseStateTest(unittest.TestCase):
         self.assertEqual(self.lic.state(), "grace-expired")
         self._save(last_verified=time.time() - 6 * 86400)
         self.assertEqual(self.lic.state(), "valid")
+
+
+class TestClientConfig(unittest.TestCase):
+    USER = {"username": "t1", "quota_gb": 10, "used_bytes": 0,
+            "conn_limit": 2, "expires_at": 4102444800}
+
+    def _config(self, active, listening, domain="91.103.253.223",
+                base=None, ssh_ports=(22, 2222)):
+        rows = [{"name": n, "active": n in active} for n in
+                ("badvpn", "udp-custom", "ssl-tunnel", "dnstt", "ws-proxy",
+                 "nginx", "zivpn", "hcr", "psiphon", "openvpn", "dt-proxy")]
+        with mock.patch.object(phase4.db, "get_user", return_value=self.USER), \
+             mock.patch.object(phase4.tools, "load_config",
+                               return_value={"domain": domain}), \
+             mock.patch.object(protocols, "installed", return_value=True):
+            text, _ = phase4.client_config(
+                "t1", "pw", save=False, status_rows=rows,
+                listening_ports=set(listening), base=base or "/nonexistent",
+                ssh_ports=list(ssh_ports))
+        return text
+
+    def test_none_active_ssh_only(self):
+        text = self._config(set(), {(22, "tcp"), (2222, "tcp")})
+        self.assertIn("SSH Direct  : 91.103.253.223 port 22 / 2222", text)
+        for absent in ("SSH + SSL", "SSH + WS", "SlowDNS", "OpenVPN",
+                       "BadVPN", "Nginx Proxy", "Psiphon", "443"):
+            self.assertNotIn(absent, text)
+
+    def test_some_active_only_those(self):
+        text = self._config({"ssl-tunnel", "psiphon", "dnstt"},
+                            {(22, "tcp"), (444, "tcp"), (8444, "tcp"),
+                             (53, "udp")})
+        self.assertIn("SSH + SSL", text)
+        self.assertIn("Psiphon", text)
+        self.assertIn("Server entry: (missing on server", text)
+        self.assertNotIn("SlowDNS", text)  # IP domain -> no dns.<IP>
+        self.assertNotIn("dns.91.103.253.223", text)
+        self.assertNotIn("OpenVPN", text)
+
+    def test_psiphon_entry_decoded(self):
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "psiphon"))
+            entry = '0 0 0 0 {"tag":"fixture","ipAddress":"192.0.2.1"}'
+            with open(os.path.join(d, "psiphon", "server-entry.dat"), "w") as f:
+                f.write(entry.encode().hex())
+            text = self._config({"psiphon"}, {(22, "tcp"), (8444, "tcp")},
+                                base=d)
+        self.assertIn(entry, text)
+        self.assertIn("keep private", text)
+
+    def test_slowdns_real_domain(self):
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "dnstt"))
+            with open(os.path.join(d, "dnstt", "server.pub"), "w") as f:
+                f.write("abc123pubkey")
+            with mock.patch.object(protocols, "dnstt_ns_domain",
+                                   return_value="dns.example.com"):
+                text = self._config({"dnstt"}, {(22, "tcp"), (53, "udp")},
+                                    domain="example.com", base=d)
+        self.assertIn("SlowDNS     : NS dns.example.com", text)
+        self.assertIn("abc123pubkey", text)

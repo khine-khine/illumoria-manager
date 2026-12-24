@@ -1,6 +1,6 @@
 """Phase 4: bulk create, edit user, client config, banner options,
 Cloudflare domain auto-setup. Merges reference manager's best user features."""
-import json, os, secrets, string, subprocess, time, urllib.request, urllib.error
+import ipaddress, json, os, re, secrets, string, subprocess, time, urllib.request, urllib.error
 from . import db, system, tools, users
 
 BASE = "/etc/illumoria-manager"
@@ -80,16 +80,73 @@ def edit_user(username, password=None, days=None, quota_gb=None, conn_limit=None
     return True, "Edited %s: %s" % (username, ", ".join(changes))
 
 # ---------------------------------------------------------- client config
-def client_config(username, password=None, save=True):
+def _is_ip(host):
+    try:
+        ipaddress.ip_address((host or "").strip())
+        return True
+    except ValueError:
+        return False
+
+def _ssh_ports(listening_ports=None, ports_conf="/etc/ssh/sshd_config.d/illumoria-ports.conf"):
+    """Real sshd ports: configured Port lines that are actually listening.
+    Never claim a skipped/busy port (e.g. 443 held by nginx)."""
+    configured = []
+    try:
+        for line in open(ports_conf):
+            m = re.match(r"\s*Port\s+(\d+)", line)
+            if m:
+                configured.append(int(m.group(1)))
+    except OSError:
+        pass
+    if listening_ports is None:
+        from . import protocols
+        listening_ports = protocols.listening()
+    live = [p for p in configured if (p, "tcp") in listening_ports]
+    if live:
+        return live
+    if configured and not listening_ports:
+        return configured
+    return [22] if (22, "tcp") in listening_ports or not listening_ports else \
+        sorted(p for p, proto in listening_ports if proto == "tcp" and p in (22, 2222, 443)) or [22]
+
+def _psiphon_entry(base=None):
+    """Decoded server entry text, or None if file missing/unreadable."""
+    path = os.path.join(base or BASE, "psiphon", "server-entry.dat")
+    try:
+        raw = open(path).read().strip()
+    except OSError:
+        return None
+    if not raw:
+        return None
+    try:
+        return bytes.fromhex(raw).decode()
+    except Exception:
+        return raw  # already decoded text
+
+def client_config(username, password=None, save=True, status_rows=None,
+                  listening_ports=None, base=None, ssh_ports=None):
+    """Account config containing ONLY currently-active protocols.
+
+    status_rows/listening_ports/ssh_ports/base are injectable for tests;
+    by default live detection matches the protocol menu (service active
+    AND check port listening)."""
+    from . import protocols
     u = db.get_user(username)
     if not u:
         return None, "No such user"
+    base = base or BASE
     domain = tools.load_config()["domain"] or "(server IP - set domain in menu [16])"
-    ns_domain = "dns." + domain
-    pubkey = ""
-    p = os.path.join(BASE, "dnstt", "server.pub")
-    if os.path.exists(p):
-        pubkey = open(p).read().strip()
+    if status_rows is None:
+        status_rows = protocols.status()
+    if listening_ports is None:
+        listening_ports = protocols.listening()
+    active = {r["name"] for r in status_rows if r.get("active")}
+
+    def up(name, port, proto="tcp"):
+        return name in active and (port, proto) in listening_ports
+
+    if ssh_ports is None:
+        ssh_ports = _ssh_ports(listening_ports)
     quota_s = "Unlimited" if not u["quota_gb"] else "%.1f GB" % u["quota_gb"]
     lines = [
         "=" * 56,
@@ -102,26 +159,69 @@ def client_config(username, password=None, save=True):
         " Quota       : %s (used %s)" % (quota_s, system.fmt_bytes(u["used_bytes"])),
         " Connections : %d device(s)" % u["conn_limit"],
         "-" * 56,
-        " SSH Direct  : %s port 443 (or 22 / 2222)" % domain,
-        " SSH + SSL   : %s port 444, SNI %s" % (domain, domain),
-        " SSH + WS    : %s port 80, payload:" % domain,
-        "   GET / HTTP/1.1[crlf]Host: %s[crlf]Upgrade: websocket[crlf][crlf]" % domain,
-        " SSH + WSS   : %s port 8443 (TLS)" % domain,
-        " DT Proxy    : %s port 8080 (HTTP payload / CONNECT -> SSH)" % domain,
-        " SlowDNS     : NS %s" % ns_domain,
-        "   Pubkey    : %s" % (pubkey or "(install dnstt first)"),
-        "   Note      : use DoH resolver (Google/Cloudflare) if carrier blocks DNS UDP",
-        "   SSH host  : %s port 22" % domain,
-        " OpenVPN     : %s UDP 1194 / TCP 7505 (.ovpn from admin)" % domain,
-        " BadVPN      : UDP gateway 127.0.0.1:7300 (after SSH connect)",
-        " Nginx Proxy : %s port 8880, payload path /22/ (SSH) /444/ (SSL) /80/ (WS)" % domain,
-        " HCR-equiv   : %s port 8445, SSH+SSL mode, SNI %s" % (domain, domain),
-        " UDP relay   : %s port 36712/udp (own ILLU-UDP1 protocol)" % domain,
-        " ZiVPN-equiv : %s port 5667/udp (own ILLU-ZI1 protocol)" % domain,
-        " Psiphon     : OSSH 8444 via HTTP Custom - server entry from admin",
-        "               (decoded server-entry text, keep private)",
-        "=" * 56,
+        " SSH Direct  : %s port %s" % (
+            domain, " / ".join(str(p) for p in ssh_ports)),
     ]
+    if up("ssl-tunnel", protocols.ssl_port()):
+        lines.append(" SSH + SSL   : %s port %d, SNI %s"
+                     % (domain, protocols.ssl_port(), domain))
+    if up("ws-proxy", protocols.ws_port()):
+        lines += [
+            " SSH + WS    : %s port %d, payload:" % (domain, protocols.ws_port()),
+            "   GET / HTTP/1.1[crlf]Host: %s[crlf]Upgrade: websocket[crlf][crlf]" % domain,
+        ]
+    if up("ws-proxy", protocols.wss_port()):
+        lines.append(" SSH + WSS   : %s port %d (TLS), SNI %s"
+                     % (domain, protocols.wss_port(), domain))
+    if up("dt-proxy", 8080):
+        lines.append(" DT Proxy    : %s port 8080 (HTTP payload / CONNECT -> SSH)" % domain)
+    # SlowDNS only with a real NS domain (never dns.<IP>) + pubkey installed
+    ns_domain = protocols.dnstt_ns_domain()
+    pubkey = ""
+    p = os.path.join(base, "dnstt", "server.pub")
+    if os.path.exists(p):
+        pubkey = open(p).read().strip()
+    if up("dnstt", 53, "udp") and pubkey and not _is_ip(domain) \
+            and ns_domain and not _is_ip(ns_domain.replace("dns.", "", 1)):
+        lines += [
+            " SlowDNS     : NS %s" % ns_domain,
+            "   Pubkey    : %s" % pubkey,
+            "   Note      : use DoH resolver (Google/Cloudflare) if carrier blocks DNS UDP",
+            "   SSH host  : %s port %d" % (domain, protocols.dnstt_backend_port()),
+        ]
+    ovpn = []
+    if up("openvpn", protocols.openvpn_udp_port(), "udp"):
+        ovpn.append("UDP %d" % protocols.openvpn_udp_port())
+    if up("openvpn", protocols.openvpn_tcp_port()):
+        ovpn.append("TCP %d" % protocols.openvpn_tcp_port())
+    if ovpn:
+        lines.append(" OpenVPN     : %s %s (.ovpn from admin)"
+                     % (domain, " / ".join(ovpn)))
+    if up("badvpn", 7300):
+        lines.append(" BadVPN      : UDP gateway 127.0.0.1:7300 (after SSH connect)")
+    if up("nginx", protocols.nginx_port()) and protocols.installed("nginx"):
+        paths = " ".join("/%d/" % p for p in ssh_ports)
+        lines.append(" Nginx Proxy : %s port %d, payload path %s (SSH)"
+                     % (domain, protocols.nginx_port(), paths))
+    if up("hcr", protocols.hcr_port()):
+        lines.append(" HCR         : %s port %d, SSH+SSL mode, SNI %s"
+                     % (domain, protocols.hcr_port(), domain))
+    if up("udp-custom", 36712, "udp"):
+        lines.append(" UDP relay   : %s port 36712/udp (own ILLU-UDP1 protocol)" % domain)
+    if up("zivpn", 5667, "udp"):
+        lines.append(" ZiVPN       : %s port 5667/udp (own ILLU-ZI1 protocol)" % domain)
+    if up("psiphon", protocols.psiphon_ossh_port()):
+        lines.append(" Psiphon     : OSSH %d via HTTP Custom (Server entry below)"
+                     % protocols.psiphon_ossh_port())
+        entry = _psiphon_entry(base)
+        if entry:
+            lines += [
+                "   Server entry (keep private - do not share):",
+                "   " + entry,
+            ]
+        else:
+            lines.append("   Server entry: (missing on server - ask admin)")
+    lines.append("=" * 56)
     text = "\n".join(lines) + "\n"
     path = None
     if save:
