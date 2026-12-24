@@ -59,7 +59,7 @@ Menu → Protocol & Panel Management မှာ တစ်ခုချင်း In
 | ZiVPN-equivalent | 5667/udp | ကိုယ်ပိုင် ILLU-ZI1 auth UDP tunnel → SSH — official ZiVPN app နဲ့ မကိုက်ဘူး |
 | HCR-equivalent | 8445/tcp | TLS tunnel → SSH, Let's Encrypt cert, SNI domain — official HCR client နဲ့ မကိုက်ဘူး၊ SSH+SSL mode သုံး။ Install ချိန် TLS on/off ရွေးရ (default on; off ဆို plain tunnel) |
 | DT Proxy-equivalent | 8080/tcp | HTTP payload (101) / CONNECT / plain SSH → SSH — official DTunnel app DTunnel-protocol mode မကိုက်ဘူး၊ SSH+payload mode ရတယ်။ Main menu [13] DT Proxy Manager ထဲမှာ (protocol menu ထဲ မပါ) |
-| Psiphon | 8444/tcp | official open-source psiphond (OSSH) source build, server entry `/etc/illumoria-manager/psiphon/server-entry.dat` |
+| Psiphon | OSSH 8443/tcp, SSH 2222/tcp, QUIC-OSSH 8444/udp, TLS-OSSH 8445/tcp (default; 0=disable) | official open-source psiphond source build, location ရွေးရ, server entry `/etc/illumoria-manager/psiphon/server-entry.dat` |
 
 ### Phone app နဲ့ ချိတ်နည်း (ဥပမာ HTTP Injector)
 
@@ -126,7 +126,7 @@ menu restart-service NAME
 - DB က `/etc/illumoria-manager/manager.db` (root only, 600)
 - **UDP Custom / ZiVPN**: ePro UDP Custom နဲ့ ZiVPN က Hysteria-1 အခြေခံ closed-source binary တွေ၊ protocol spec မထုတ်ထားလို့ exact client compatibility က သူတို့ binary မသုံးဘဲ လုပ်မရဘူး။ ဒီ relay တွေက ကိုယ်ပိုင် auth handshake (`ILLU-UDP1 <user> <pass>` / `ILLU-ZI1 <user> <pass>`) နဲ့ SSH stream ကို UDP ထဲ သယ်တယ် — locked/expired/quota/connection limit စစ်တယ်၊ byte usage မှတ်တယ်။ HTTP Custom UDP Custom mode / ZiVPN app နဲ့ မရဘူး
 - **HCR**: proprietary framed protocol, spec မရှိ။ HCR-equivalent က TLS tunnel (8445) — SSH+SSL/stunnel mode နဲ့ ချိတ်ရုံပဲ၊ official HCR client မရဘူး
-- **Psiphon**: official open-source psiphond အစစ်။ Client က server-entry.dat ကို TargetServerEntry ထဲ ထည့်ရတယ် — သာမန် Psiphon app က ကိုယ်ပိုင် server entry လက်မခံဘူး
+- **Psiphon**: official open-source psiphond အစစ်၊ protocol ၄ မျိုး (OSSH/SSH/QUIC-OSSH/TLS-OSSH) + server location (နိုင်ငံ ၁၆ ခု / custom code / none) ရွေးရ။ Install ချိန် port ပြည့်နေရင် ဘယ် service သုံးနေလဲ ပြပြီး ပြန်တောင်းတယ် (service မသတ်ဘူး)။ Reinstall ဆို config/entry အဟောင်း backup အရင်ယူပြီး verify မအောင်ရင် rollback ပြန်လုပ်တယ်။ Binary က glibc မကိုက်ရင် (AlmaLinux မှာ prebuilt binary ပြဿနာ) static source build ပြန်ဆောက်တယ်၊ မရရင် FAILED အမှန်ပြတယ်။ Client က server-entry.dat ကို TargetServerEntry ထဲ ထည့်ရတယ် — သာမန် Psiphon app က ကိုယ်ပိုင် server entry လက်မခံဘူး
 - SSL/WSS/HCR cert က Let's Encrypt အစစ် (`menu proto-install letsencrypt`, HTTP-01, Cloudflare token server ပေါ် မတင်ဘူး), auto-renew + deploy hook ပါတယ် (renew ချိန် WS proxy :80 ခဏ ရပ်တယ်)
 - OpenVPN usage ကို manager DB quota ထဲ ပေါင်းတယ် (status log delta), quota ပြည့်ရင် lock + management interface ကနေ disconnect, connection limit လည်း management ကနေ ပိုတာ ပိတ်တယ် (5 မိနစ် cron)
 
@@ -205,7 +205,7 @@ Port ကွာတဲ့နေရာပဲ ညှိထားတယ်: Nginx 888
 အသေးစိတ် table (menu တစ်ခုချင်း ရှိ/မရှိ/ကွာခြားချက်): internal audit — စစ်ဆေးချက် 58 ခု၊ gap အရင် 32 ခု → အပြီး 10 ခု (ကျန်တာက impossible/တမင်ကွာ/partial ပဲ)။
 
 ဖြည့်လိုက်တာတွေ:
-- **Port ရွေးချယ်ခွင့်** — SSL Tunnel, WS/WSS, Nginx, HCR, OpenVPN UDP/TCP, Psiphon OSSH/SSH/QUIC/TLS (blank=default, 0=cancel; Active ဖြစ်နေရင် uninstall→install ပြန်လုပ်မှ သက်ရောက်၊ Nginx က Manage→Reinstall နဲ့ ပြောင်းရ)
+- **Port ရွေးချယ်ခွင့်** — SSL Tunnel, WS/WSS, Nginx, HCR, OpenVPN UDP/TCP, Psiphon OSSH/SSH/QUIC/TLS (blank=default 8443/2222/8444/8445, 0=disable, q=cancel; Active ဖြစ်နေရင် Install ပြန်နှိပ်ပြီး reconfigure လုပ်ရ၊ config/entry backup + rollback ပါ၊ Nginx က Manage→Reinstall နဲ့ ပြောင်းရ)
 - **DNSTT** — backend ရွေးရ (SSH 22 / V2Ray စတဲ့ localhost port) + custom NS domain
 - **Nginx Manage submenu** — Stop/Start, Restart, Reinstall+port, Request/Renew SSL (LE), Uninstall (အခြား manager submenu အတိုင်း)
 - **DT Proxy Management submenu** — Info/Start/Stop/Restart

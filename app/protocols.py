@@ -14,7 +14,7 @@ cleanup (reference uninstallers left DNAT rules behind), X-UI vs 3X-UI as
 separate panels with conflict guard, WS/OpenVPN mode select, HCR TLS
 on/off. Clean-room: no reference manager code or binaries.
 """
-import os, secrets, shutil, socket, string, subprocess, sys, time
+import os, re, secrets, shutil, socket, string, subprocess, sys, time
 
 BASE = "/etc/illumoria-manager"
 OPT = "/opt/illumoria-manager"
@@ -38,7 +38,7 @@ PROTOCOLS = [
     ("nginx", "Nginx Proxy (8880)", "8880/tcp", 8880, "tcp", "nginx"),
     ("zivpn", "ZiVPN (UDP 5667)", "5667/udp", 5667, "udp", "illumoria-zivpn"),
     ("hcr", "HCR Server (Port 8445)", "8445/tcp", 8445, "tcp", "illumoria-hcr"),
-    ("psiphon", "Psiphon Server (OSSH 8444)", "8444/tcp", 8444, "tcp", "illumoria-psiphon"),
+    ("psiphon", "Psiphon Server", "8444/tcp", 8444, "tcp", "illumoria-psiphon"),
     ("openvpn", "OpenVPN Server (UDP 1194 + TCP 7505)", "1194/udp,7505/tcp", 1194, "udp", "illumoria-openvpn-udp"),
     ("x-ui", "X-UI Panel", "random/tcp", None, "tcp", "x-ui"),
     ("3x-ui", "3X-UI Panel", "random/tcp", None, "tcp", "x-ui"),
@@ -220,6 +220,131 @@ def openvpn_tcp_port():
 def psiphon_ossh_port():
     return _port_marker("psiphon/ossh-port", 8444)
 
+# Psiphon multi-protocol (reference install flow): key, label, psiphond
+# protocol name, transport, reference default port. 0 = disabled.
+PSIPHON_PROTOCOLS = (
+    ("ossh", "OSSH", "OSSH", "tcp", 8443),
+    ("ssh", "SSH", "SSH", "tcp", 2222),
+    ("quic", "QUIC-OSSH", "QUIC-OSSH", "udp", 8444),
+    ("tls", "TLS-OSSH", "TLS-OSSH", "tcp", 8445),
+)
+PSIPHON_LOCATIONS = (
+    ("SG", "Singapore"), ("JP", "Japan"), ("TH", "Thailand"),
+    ("MY", "Malaysia"), ("ID", "Indonesia"), ("VN", "Vietnam"),
+    ("IN", "India"), ("HK", "Hong Kong"), ("TW", "Taiwan"),
+    ("KR", "South Korea"), ("AU", "Australia"), ("US", "United States"),
+    ("CA", "Canada"), ("GB", "United Kingdom"), ("DE", "Germany"),
+    ("NL", "Netherlands"),
+)
+
+def _marker_path(relpath, base=None):
+    return os.path.join(base or BASE, relpath)
+
+def psiphon_ports(base=None):
+    """Enabled Psiphon protocols {key: port}; 0/missing-after-upgrade =
+    disabled. Legacy installs (only ossh-port marker) = OSSH only."""
+    ports = {}
+    if not any(os.path.exists(_marker_path("psiphon/%s-port" % k, base))
+               for k, *_ in PSIPHON_PROTOCOLS):
+        return {"ossh": 8444}  # legacy install, no markers yet
+    upgraded = any(os.path.exists(_marker_path("psiphon/%s-port" % k, base))
+                   for k in ("ssh", "quic", "tls"))
+    for key, _label, _proto, _transport, _default in PSIPHON_PROTOCOLS:
+        if key != "ossh" and not upgraded:
+            continue
+        try:
+            p = int(open(_marker_path("psiphon/%s-port" % key, base)
+                         ).read().strip())
+        except Exception:
+            p = 8444 if key == "ossh" and not upgraded else 0
+        if 1 <= p <= 65535:
+            ports[key] = p
+    return ports
+
+def psiphon_location(base=None):
+    try:
+        loc = open(_marker_path("psiphon/location", base)).read().strip()
+    except Exception:
+        loc = ""
+    return loc.upper() if loc and loc.lower() != "none" else None
+
+def psiphon_ports_display(base=None):
+    ports = psiphon_ports(base)
+    parts = ["%s %d/%s" % (label, ports[key], transport)
+             for key, label, _p, transport, _d in PSIPHON_PROTOCOLS
+             if key in ports]
+    return ", ".join(parts) if parts else "none enabled"
+
+def validate_psiphon_ports(ports):
+    """ports {key: port, 0=disabled} -> enabled dict. Raises ValueError.
+    psiphond GenerateConfig rejects duplicate port numbers across ALL
+    protocols (even tcp vs udp), so numbers must be distinct."""
+    enabled = {}
+    for key, label, _proto, _transport, _default in PSIPHON_PROTOCOLS:
+        p = ports.get(key, 0)
+        if p is None:
+            p = 0
+        p = int(p)
+        if p == 0:
+            continue
+        enabled[key] = _check_port(p, "Psiphon %s port" % label)
+    if not enabled:
+        raise ValueError("at least one Psiphon protocol must be enabled "
+                         "(all ports are 0/disabled)")
+    seen = {}
+    for key, p in enabled.items():
+        if p in seen:
+            raise ValueError(
+                "Psiphon port %d is used by both %s and %s — psiphond "
+                "requires distinct port numbers for every protocol"
+                % (p, seen[p], key))
+        seen[p] = key
+    return enabled
+
+def port_holder(port, proto="tcp", ss_output=None):
+    """Process name listening on port/proto, or None if free/unknown."""
+    if ss_output is None:
+        try:
+            ss_output = subprocess.run(
+                ["ss", "-tulnp"], stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE, universal_newlines=True,
+                timeout=10).stdout
+        except Exception:
+            return None
+    import re
+    for line in ss_output.splitlines()[1:]:
+        parts = line.split()
+        if len(parts) < 5 or ":" not in parts[4]:
+            continue
+        netid = parts[0].lower()
+        line_proto = "udp" if netid.startswith("udp") else "tcp"
+        try:
+            line_port = int(parts[4].rsplit(":", 1)[1])
+        except ValueError:
+            continue
+        if line_proto == proto and line_port == int(port):
+            m = re.search(r'users:\(\("([^"]+)"', line)
+            return m.group(1) if m else "another service"
+    return None
+
+def firewall_note():
+    """Reference-style firewall note for newly opened ports."""
+    for cmd, name in ((["ufw", "status"], "ufw"),
+                      (["firewall-cmd", "--state"], "firewalld")):
+        try:
+            r = subprocess.run(cmd, stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE,
+                               universal_newlines=True, timeout=5)
+        except Exception:
+            continue
+        out = (r.stdout or "").lower()
+        if r.returncode == 0 and ("active" in out or "running" in out) \
+                and "inactive" not in out:
+            return ("ℹ️ %s firewall is active — open the Psiphon ports "
+                    "above in %s if clients cannot connect." % (name, name))
+    return ("ℹ️ No active firewall (UFW or firewalld) detected. "
+            "Assuming ports are open.")
+
 def _check_port(port, label="port"):
     port = int(port)
     if not (1 <= port <= 65535):
@@ -318,7 +443,7 @@ def _dynamic_ports(name, pdisp):
         "ws-proxy": "%d,%d/tcp" % (ws_port(), wss_port()),
         "nginx": "%d/tcp" % nginx_port(),
         "hcr": "%d/tcp" % hcr_port(),
-        "psiphon": "%d/tcp" % psiphon_ossh_port(),
+        "psiphon": psiphon_ports_display(),
         "openvpn": "%d/udp,%d/tcp" % (openvpn_udp_port(), openvpn_tcp_port()),
     }.get(name, pdisp)
 
@@ -370,8 +495,14 @@ def _verify_targets(name):
         if mode in ("tcp", "both"):
             out.append(("illumoria-openvpn-tcp", openvpn_tcp_port(), "tcp"))
         return out
+    if name == "psiphon":
+        ports = psiphon_ports()
+        return [("illumoria-psiphon", ports[key], transport)
+                for key, _l, _p, transport, _d in PSIPHON_PROTOCOLS
+                if key in ports] or \
+               [("illumoria-psiphon", psiphon_ossh_port(), "tcp")]
     dyn = {"ssl-tunnel": ssl_port(), "nginx": nginx_port(),
-           "hcr": hcr_port(), "psiphon": psiphon_ossh_port()}
+           "hcr": hcr_port()}
     row = next((r for r in PROTOCOLS if r[0] == name), None)
     if not row:
         return []
@@ -1167,49 +1298,265 @@ def uninstall_hcr():
     remove_unit("illumoria-hcr")
     return "HCR-equivalent removed"
 
-def install_psiphon(ossh_port=None, ssh_port=0, quic_port=0, tls_port=0, location=None):
-    """Real Psiphon: build psiphond from official open-source tunnel-core."""
-    binary = "/usr/local/bin/psiphond"
-    d = os.path.join(BASE, "psiphon")
-    os.makedirs(d, exist_ok=True)
+def _psiphond_compatible(binary):
+    """(ok, detail): can this psiphond binary actually execute here?
+    Catches the Alma/glibc failure (prebuilt binary needing a newer
+    GLIBC than the system has) instead of claiming false SUCCESS.
+    Our own source build is static (CGO_ENABLED=0), so it runs anywhere."""
     if not os.path.exists(binary):
-        apt_install("golang-go", "git")
-        src = "/tmp/psiphon-src"
-        if os.path.exists(src):
-            shutil.rmtree(src)
-        run(["git", "clone", "--depth", "1",
-             "https://github.com/Psiphon-Labs/psiphon-tunnel-core.git", src])
-        env = dict(os.environ, GOPATH="/tmp/gopath", GOCACHE="/tmp/gocache",
-                   GOFLAGS="-mod=mod", CGO_ENABLED="0")
-        run(["go", "build", "-o", binary, "./Server"], cwd=src, env=env)
+        return False, "psiphond binary missing"
+    try:
+        r = subprocess.run([binary], stdout=subprocess.PIPE,
+                           stderr=subprocess.PIPE, universal_newlines=True,
+                           timeout=15)
+        out = (r.stdout or "") + (r.stderr or "")
+    except OSError as e:
+        return False, "psiphond cannot execute on this system: %s" % e
+    except Exception as e:
+        return False, "psiphond check failed: %s" % e
+    if "GLIBC" in out and "not found" in out:
+        m = re.search(r"version `(GLIBC_[0-9.]+)' not found", out)
+        need = m.group(1) if m else "a newer GLIBC"
+        have = ""
+        try:
+            have = subprocess.run(["ldd", "--version"], stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE,
+                                  universal_newlines=True,
+                                  timeout=5).stdout.splitlines()[0]
+        except Exception:
+            pass
+        return False, ("psiphond requires %s but this system has %s — "
+                       "binary is incompatible (common on AlmaLinux 8 "
+                       "with prebuilt binaries)" % (need, have or "older glibc"))
+    if "error while loading shared libraries" in out:
+        return False, "psiphond cannot load shared libraries: %s" % out.strip()[:200]
+    return True, "psiphond executes on this system"
+
+def _build_psiphond(binary):
+    apt_install("golang-go", "git")
+    src = "/tmp/psiphon-src"
+    if os.path.exists(src):
+        shutil.rmtree(src)
+    run(["git", "clone", "--depth", "1",
+         "https://github.com/Psiphon-Labs/psiphon-tunnel-core.git", src])
+    env = dict(os.environ, GOPATH="/tmp/gopath", GOCACHE="/tmp/gocache",
+               GOFLAGS="-mod=mod", CGO_ENABLED="0")
+    try:
+        run(["go", "build", "-o", binary + ".new", "./Server"],
+            cwd=src, env=env)
+        os.chmod(binary + ".new", 0o755)
+        os.replace(binary + ".new", binary)
+    finally:
         shutil.rmtree(src, ignore_errors=True)
         shutil.rmtree("/tmp/gopath", ignore_errors=True)
         shutil.rmtree("/tmp/gocache", ignore_errors=True)
-    ossh_port = _check_port(ossh_port or psiphon_ossh_port(), "Psiphon OSSH port")
-    _write_marker("psiphon/ossh-port", str(ossh_port))
+
+def _psiphon_entry_with_region(entry_hex, location):
+    """Server entry hex with region set/removed in the entry JSON.
+    psiphond generate has no -region flag; region lives in the entry
+    (config derives it from OwnEncodedServerEntries)."""
+    import json
+    decoded = bytes.fromhex(entry_hex.strip()).decode()
+    prefix, _, payload = decoded.rpartition(" {")
+    entry = json.loads("{" + payload)
     if location:
-        _write_marker("psiphon/location", location)
-    note = ""
-    if not os.path.exists(os.path.join(d, "psiphond.config")):
-        ip = subprocess.run(["curl", "-s", "--max-time", "10", "https://api.ipify.org"],
-                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True).stdout.strip()
-        cmd = [binary, "-ipaddress", ip or "0.0.0.0",
-               "-protocol", "OSSH:%d" % ossh_port]
-        for proto, p in (("SSH", ssh_port), ("QUIC-OSSH", quic_port),
-                         ("TLS-OSSH", tls_port)):
-            if p:
-                cmd += ["-protocol", "%s:%d" % (proto, _check_port(p, proto + " port"))]
-        cmd += ["-logFilename", os.path.join(d, "psiphond.log"), "generate"]
-        run(cmd, cwd=d)
-    elif ossh_port != 8444:
-        note = (" NOTE: existing psiphond.config kept, so the running "
-                "OSSH port may differ; delete %s/psiphon config and "
-                "reinstall to change ports." % BASE)
-    unit("illumoria-psiphon", "Illumoria Psiphon server (OSSH)",
-         "%s run" % binary, extra="WorkingDirectory=%s\n" % d)
-    return ("Psiphon OSSH on %d/tcp (official open-source psiphond).%s " % (ossh_port, note) +
-            "Client needs the server entry: cat %s/server-entry.dat into "
-            "TargetServerEntry of a tunnel-core client config." % d)
+        entry["region"] = location
+    else:
+        entry.pop("region", None)
+    text = prefix + " " + json.dumps(entry, separators=(",", ":"),
+                                     sort_keys=True)
+    return text.encode().hex()
+
+def _psiphon_current(d):
+    """(ports {proto: port}, region) from existing config/entry, or
+    (None, None) if no usable config."""
+    import json
+    try:
+        cfg = json.load(open(os.path.join(d, "psiphond.config")))
+        ports = {k: int(v) for k, v in cfg.get("TunnelProtocolPorts", {}).items()}
+        region = None
+        raw = open(os.path.join(d, "server-entry.dat")).read().strip()
+        decoded = bytes.fromhex(raw).decode()
+        entry = json.loads(decoded[decoded.index("{"):])
+        region = entry.get("region")
+        return ports, region
+    except Exception:
+        return None, None
+
+_PSIPHON_FILES = ("psiphond.config", "psiphond-osl.config",
+                  "psiphond-tactics.config", "psiphond-traffic-rules.config",
+                  "server-entry.dat")
+
+def install_psiphon(ossh_port=None, ssh_port=None, quic_port=None,
+                    tls_port=None, location="SG"):
+    """Real Psiphon multi-protocol: OSSH/SSH/QUIC-OSSH/TLS-OSSH via
+    official open-source psiphond. Ports None = reference defaults
+    (8443/2222/8444/8445), 0 = disable that protocol. Busy ports held
+    by other services are refused (never killed). Reinstall with new
+    ports/location backs up the old config/entry first and rolls back
+    if the new config does not verify."""
+    import json
+    binary = "/usr/local/bin/psiphond"
+    d = os.path.join(BASE, "psiphon")
+    os.makedirs(d, exist_ok=True)
+    desired = validate_psiphon_ports({
+        "ossh": 8443 if ossh_port is None else ossh_port,
+        "ssh": 2222 if ssh_port is None else ssh_port,
+        "quic": 8444 if quic_port is None else quic_port,
+        "tls": 8445 if tls_port is None else tls_port})
+    if location is not None:
+        location = str(location).strip().upper()
+        if location in ("", "NONE"):
+            location = None
+        elif not re.match(r"^[A-Z]{2}$", location):
+            raise ValueError("Psiphon location must be a 2-letter country "
+                             "code or 'none'")
+    # Busy-port guard: refuse ports held by anything except our psiphond.
+    conflicts = []
+    for key, label, _proto, transport, _default in PSIPHON_PROTOCOLS:
+        if key in desired:
+            holder = port_holder(desired[key], transport)
+            if holder and holder != "psiphond":
+                conflicts.append("%s %d/%s is already used by %s"
+                                 % (label, desired[key], transport, holder))
+    if conflicts:
+        raise RuntimeError(
+            "FAILED: " + "; ".join(conflicts) + ". Choose a different "
+            "port or 0 to disable that protocol. Nothing was changed "
+            "and no service was stopped.")
+    # Binary: build static from official source if missing/incompatible.
+    ok, detail = _psiphond_compatible(binary)
+    if not ok:
+        if os.path.exists(binary):
+            print("⚠️ Existing psiphond is incompatible (%s). Rebuilding "
+                  "static binary from official source..." % detail)
+        _build_psiphond(binary)
+        ok, detail = _psiphond_compatible(binary)
+        if not ok:
+            raise RuntimeError("FAILED: %s. Psiphon was NOT installed; "
+                               "no SUCCESS claimed." % detail)
+    desired_proto = {proto: desired[key]
+                     for key, _l, proto, _t, _d in PSIPHON_PROTOCOLS
+                     if key in desired}
+    current_proto, current_region = _psiphon_current(d)
+    notes = []
+    if current_proto == desired_proto and current_region == location:
+        notes.append("existing config/entry kept (ports/location unchanged)")
+    else:
+        # Backup old config/entry/markers before regenerating.
+        backup_dir = None
+        if current_proto is not None or os.path.exists(
+                os.path.join(d, "server-entry.dat")):
+            backup_dir = os.path.join(
+                d, "backup-" + time.strftime("%Y%m%d%H%M%S"))
+            os.makedirs(backup_dir, exist_ok=True)
+            for f in _PSIPHON_FILES + tuple(
+                    "%s-port" % k for k, *_ in PSIPHON_PROTOCOLS) + \
+                    ("location",):
+                p = os.path.join(d, f)
+                if os.path.exists(p):
+                    shutil.copy2(p, os.path.join(backup_dir, f))
+            os.chmod(backup_dir, 0o700)
+            notes.append("old config/entry backed up to %s" % backup_dir)
+        # Generate into a temp dir first; only swap in on success.
+        tmp = os.path.join(d, ".generate-tmp")
+        shutil.rmtree(tmp, ignore_errors=True)
+        os.makedirs(tmp)
+        try:
+            ip = subprocess.run(
+                ["curl", "-s", "--max-time", "10", "https://api.ipify.org"],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                universal_newlines=True).stdout.strip()
+            if not re.match(r"^\d+\.\d+\.\d+\.\d+$", ip or ""):
+                raise RuntimeError(
+                    "FAILED: could not detect public IP for Psiphon "
+                    "server entry (got %r); nothing was changed" % ip)
+            cmd = [binary, "-ipaddress", ip,
+                   "-logFilename", os.path.join(d, "psiphond.log")]
+            for key, _l, proto, _t, _d in PSIPHON_PROTOCOLS:
+                if key in desired:
+                    cmd += ["-protocol", "%s:%d" % (proto, desired[key])]
+            cmd.append("generate")
+            run(cmd, cwd=tmp)
+            # Inject region into entry + config's own encoded entries.
+            entry_hex = open(os.path.join(
+                tmp, "server-entry.dat")).read().strip()
+            entry_hex = _psiphon_entry_with_region(entry_hex, location)
+            with open(os.path.join(tmp, "server-entry.dat"), "w") as f:
+                f.write(entry_hex)
+            os.chmod(os.path.join(tmp, "server-entry.dat"), 0o600)
+            cfg_path = os.path.join(tmp, "psiphond.config")
+            cfg = json.load(open(cfg_path))
+            own = cfg.get("OwnEncodedServerEntries") or {}
+            if isinstance(own, dict):  # tag -> encoded entry
+                cfg["OwnEncodedServerEntries"] = {
+                    tag: _psiphon_entry_with_region(e, location)
+                    for tag, e in own.items()}
+            elif isinstance(own, list):
+                cfg["OwnEncodedServerEntries"] = [
+                    _psiphon_entry_with_region(e, location) for e in own]
+            with open(cfg_path, "w") as f:
+                json.dump(cfg, f)
+            os.chmod(cfg_path, 0o600)
+            # Swap in, write markers, restart, verify; rollback on failure.
+            was_active = service_active("illumoria-psiphon")
+            if was_active:
+                run(["systemctl", "stop", "illumoria-psiphon"], check=False)
+            for f in _PSIPHON_FILES:
+                src_f = os.path.join(tmp, f)
+                if os.path.exists(src_f):
+                    os.replace(src_f, os.path.join(d, f))
+                    os.chmod(os.path.join(d, f), 0o600)
+            for key, _l, _p, _t, _d in PSIPHON_PROTOCOLS:
+                _write_marker("psiphon/%s-port" % key,
+                              str(desired.get(key, 0)))
+            _write_marker("psiphon/location", location or "none")
+            unit("illumoria-psiphon", "Illumoria Psiphon server",
+                 "%s run" % binary, extra="WorkingDirectory=%s\n" % d)
+            run(["systemctl", "restart", "illumoria-psiphon"], check=False)
+            ok, vdetail = verify_installed("psiphon", timeout=12)
+            if not ok:
+                # Roll back to the backed-up config/entry.
+                if backup_dir:
+                    run(["systemctl", "stop", "illumoria-psiphon"],
+                        check=False)
+                    for f in _PSIPHON_FILES:
+                        p = os.path.join(backup_dir, f)
+                        if os.path.exists(p):
+                            shutil.copy2(p, os.path.join(d, f))
+                    for key, _l, _p, _t, _d in PSIPHON_PROTOCOLS:
+                        p = os.path.join(backup_dir, "%s-port" % key)
+                        if os.path.exists(p):
+                            shutil.copy2(p, os.path.join(d, "%s-port" % key))
+                        elif os.path.exists(os.path.join(d, "%s-port" % key)):
+                            os.remove(os.path.join(d, "%s-port" % key))
+                    loc_p = os.path.join(backup_dir, "location")
+                    if os.path.exists(loc_p):
+                        shutil.copy2(loc_p, os.path.join(d, "location"))
+                    run(["systemctl", "restart", "illumoria-psiphon"],
+                        check=False)
+                    raise RuntimeError(
+                        "FAILED: new Psiphon config did not verify (%s); "
+                        "rolled back to previous config/entry in %s"
+                        % (vdetail, backup_dir))
+                raise RuntimeError(
+                    "FAILED: Psiphon did not verify (%s). No SUCCESS "
+                    "claimed. Log tail:\n%s"
+                    % (vdetail, _log_tail("illumoria-psiphon")))
+            notes.append("verified listening: " + vdetail)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+    if current_proto == desired_proto and current_region == location:
+        for key, _l, _p, _t, _d in PSIPHON_PROTOCOLS:
+            _write_marker("psiphon/%s-port" % key, str(desired.get(key, 0)))
+        _write_marker("psiphon/location", location or "none")
+        unit("illumoria-psiphon", "Illumoria Psiphon server",
+             "%s run" % binary, extra="WorkingDirectory=%s\n" % d)
+    return ("Psiphon %s, location %s (official open-source psiphond). %s. "
+            "%s Client needs the server entry: cat %s/server-entry.dat "
+            "into TargetServerEntry of a tunnel-core client config."
+            % (psiphon_ports_display(), location or "none",
+               "; ".join(notes), firewall_note(), d))
 
 def uninstall_psiphon():
     remove_unit("illumoria-psiphon")
@@ -1346,10 +1693,9 @@ def info(name):
         lines.append("HTTP payload/CONNECT -> SSH (own equivalent; official "
                      "DTunnel-protocol mode will NOT connect)")
     if name == "psiphon":
+        lines.append("Protocols: " + psiphon_ports_display())
+        lines.append("Location: " + (psiphon_location() or "none"))
         lines.append("Server entry: cat %s/psiphon/server-entry.dat" % BASE)
-        loc = _read_marker("psiphon/location")
-        if loc:
-            lines.append("Location (marker only): " + loc)
     if name in ("ssl-tunnel", "ws-proxy"):
         lines.append("Cert: %s" % ("Let's Encrypt" if le_cert() else "self-signed"))
     if name == "nginx":

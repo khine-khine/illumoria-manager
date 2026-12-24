@@ -10,7 +10,7 @@ PROTOCOLS = [
     ("Nginx Proxy (8880)", 8880, "tcp"),
     ("ZiVPN (UDP 5667)", 5667, "udp"),
     ("HCR Server (WSS 8443)", 8443, "tcp"),
-    ("Psiphon Server (OSSH 8444)", 8444, "tcp"),
+    ("Psiphon Server", 8444, "tcp"),
     ("OpenVPN Server (UDP 1194 + TCP 7505)", 1194, "udp"),
     ("X-UI Panel", None, "tcp"),
 ]
@@ -35,7 +35,18 @@ def listening_ports():
 
 def protocol_status():
     ports = listening_ports()
-    return [(name, port in ports if port else False) for name, port, _ in PROTOCOLS]
+    try:
+        from . import protocols as _protocols
+        psi = _protocols.psiphon_ports()
+    except Exception:
+        psi = {}
+    out = []
+    for name, port, _proto in PROTOCOLS:
+        if name == "Psiphon Server" and psi:
+            out.append((name, any(p in ports for p in psi.values())))
+        else:
+            out.append((name, port in ports if port else False))
+    return out
 
 def os_name():
     try:

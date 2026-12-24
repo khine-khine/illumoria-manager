@@ -95,14 +95,19 @@ class TestMenuCancelSafety(unittest.TestCase):
         def fake_ask(label, default=""):
             v = next(it, "")
             return v if v else default  # real ask(): blank = default
-        with mock.patch.object(menu, "ask", side_effect=fake_ask):
+        with mock.patch.object(menu, "ask", side_effect=fake_ask), \
+             mock.patch.object(protocols, "port_holder", return_value=None), \
+             mock.patch.object(protocols, "firewall_note",
+                               return_value="fw note"):
             return menu._install_opts(name)
 
     def test_cancel_everywhere(self):
         for name in ("ws-proxy", "openvpn", "hcr", "ssl-tunnel", "dnstt",
-                     "udp-custom", "zivpn", "psiphon", "nginx",
-                     "x-ui", "3x-ui"):
+                     "udp-custom", "zivpn", "nginx", "x-ui", "3x-ui"):
             self.assertIsNone(self._opts(name, ["0"]), name)
+        # Psiphon: 0 disables a protocol, q cancels the install
+        self.assertIsNone(self._opts("psiphon", ["q"]))
+        self.assertIsNone(self._opts("psiphon", ["0", "0", "0", "0"]))
 
     def test_defaults(self):
         self.assertEqual(self._opts("ssl-tunnel", [""]), {"port": 444})
@@ -113,6 +118,10 @@ class TestMenuCancelSafety(unittest.TestCase):
         self.assertEqual(opts["backend_port"], 22)
         opts = self._opts("udp-custom", ["", ""])
         self.assertEqual(opts, {"passwords": [], "dnat": False})
+        self.assertEqual(self._opts("psiphon", ["", "", "", "", ""]),
+                         {"ossh_port": 8443, "ssh_port": 2222,
+                          "quic_port": 8444, "tls_port": 8445,
+                          "location": "SG"})
 
     def test_invalid_port_cancels(self):
         self.assertIsNone(self._opts("ssl-tunnel", ["99999"]))
@@ -353,3 +362,94 @@ class TestTarballUpdate(unittest.TestCase):
         ok, calls = self._run_update(curl_rc=0, make_tarball=make)
         self.assertTrue(ok)
         self.assertEqual([c[0] for c in calls], ["curl", "tar", "bash"])
+
+
+class TestPsiphonMulti(unittest.TestCase):
+    def test_validate_ports(self):
+        self.assertEqual(
+            protocols.validate_psiphon_ports(
+                {"ossh": 8443, "ssh": 2222, "quic": 8444, "tls": 8445}),
+            {"ossh": 8443, "ssh": 2222, "quic": 8444, "tls": 8445})
+        self.assertEqual(
+            protocols.validate_psiphon_ports({"ossh": 8444, "ssh": 0}),
+            {"ossh": 8444})
+        with self.assertRaises(ValueError):  # duplicate number tcp vs udp
+            protocols.validate_psiphon_ports({"ossh": 8444, "quic": 8444})
+        with self.assertRaises(ValueError):  # all disabled
+            protocols.validate_psiphon_ports(
+                {"ossh": 0, "ssh": 0, "quic": 0, "tls": 0})
+        with self.assertRaises(ValueError):
+            protocols.validate_psiphon_ports({"ossh": 70000})
+
+    def test_port_holder(self):
+        ss = ("Netid State Recv-Q Send-Q Local Address:Port Peer "
+              "Address:Port Process\n"
+              'tcp LISTEN 0 4096 0.0.0.0:2222 0.0.0.0:* '
+              'users:(("sshd",pid=1,fd=5))\n'
+              'udp UNCONN 0 0 0.0.0.0:8444 0.0.0.0:* '
+              'users:(("psiphond",pid=2,fd=9))\n')
+        self.assertEqual(protocols.port_holder(2222, "tcp", ss), "sshd")
+        self.assertEqual(protocols.port_holder(8444, "udp", ss), "psiphond")
+        self.assertIsNone(protocols.port_holder(8444, "tcp", ss))
+        self.assertIsNone(protocols.port_holder(9999, "tcp", ss))
+
+    def test_entry_region_roundtrip(self):
+        entry = '0 0 0 0 {"tag":"fixture","ipAddress":"192.0.2.1"}'
+        out = protocols._psiphon_entry_with_region(entry.encode().hex(), "SG")
+        decoded = bytes.fromhex(out).decode()
+        self.assertIn('"region":"SG"', decoded)
+        out2 = protocols._psiphon_entry_with_region(out, None)
+        self.assertNotIn("region", bytes.fromhex(out2).decode())
+
+    def test_markers_legacy_and_upgraded(self):
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "psiphon"))
+            with open(os.path.join(d, "psiphon", "ossh-port"), "w") as f:
+                f.write("8444\n")
+            self.assertEqual(protocols.psiphon_ports(d), {"ossh": 8444})
+            for key, val in (("ssh", "2223"), ("quic", "8446"),
+                             ("tls", "0"), ("location", "BG")):
+                with open(os.path.join(d, "psiphon", key + "-port"
+                                       if key != "location" else "location"),
+                          "w") as f:
+                    f.write(val + "\n")
+            self.assertEqual(protocols.psiphon_ports(d),
+                             {"ossh": 8444, "ssh": 2223, "quic": 8446})
+            self.assertEqual(protocols.psiphon_location(d), "BG")
+            self.assertIn("QUIC-OSSH 8446/udp",
+                          protocols.psiphon_ports_display(d))
+
+    def test_glibc_incompatible_detected(self):
+        fake = mock.Mock(stdout="", stderr=(
+            "/usr/local/bin/psiphond: /lib64/libc.so.6: version "
+            "`GLIBC_2.34' not found (required by psiphond)"))
+        with mock.patch.object(protocols.os.path, "exists",
+                               return_value=True), \
+             mock.patch.object(protocols.subprocess, "run",
+                               return_value=fake):
+            ok, detail = protocols._psiphond_compatible("/x/psiphond")
+        self.assertFalse(ok)
+        self.assertIn("GLIBC_2.34", detail)
+
+    def test_busy_port_refused_nothing_changed(self):
+        with mock.patch.object(protocols, "port_holder",
+                               return_value="sshd"):
+            with self.assertRaises(RuntimeError) as cm:
+                protocols.install_psiphon(ossh_port=8444, ssh_port=2222,
+                                          quic_port=0, tls_port=0)
+        self.assertIn("already used by sshd", str(cm.exception))
+
+    def test_menu_opts_busy_reprompt_and_location(self):
+        answers = iter(["8443", "2222", "2223", "8446", "8447", "12"])
+        holders = {(2222, "tcp"): "sshd"}
+        with mock.patch.object(menu, "ask",
+                               side_effect=lambda *a, **k: next(answers)), \
+             mock.patch.object(protocols, "port_holder",
+                               side_effect=lambda p, t="tcp", **k:
+                               holders.get((p, t))), \
+             mock.patch.object(protocols, "firewall_note",
+                               return_value="fw note"):
+            opts = menu._psiphon_install_opts()
+        self.assertEqual(opts, {"ossh_port": 8443, "ssh_port": 2223,
+                                "quic_port": 8446, "tls_port": 8447,
+                                "location": "US"})

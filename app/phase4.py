@@ -210,9 +210,18 @@ def client_config(username, password=None, save=True, status_rows=None,
         lines.append(" UDP relay   : %s port 36712/udp (own ILLU-UDP1 protocol)" % domain)
     if up("zivpn", 5667, "udp"):
         lines.append(" ZiVPN       : %s port 5667/udp (own ILLU-ZI1 protocol)" % domain)
-    if up("psiphon", protocols.psiphon_ossh_port()):
-        lines.append(" Psiphon     : OSSH %d via HTTP Custom (Server entry below)"
-                     % protocols.psiphon_ossh_port())
+    psi_ports = protocols.psiphon_ports(base)
+    psi_live = ["%s %d/%s" % (label, psi_ports[key], transport)
+                for key, label, _p, transport, _d
+                in protocols.PSIPHON_PROTOCOLS
+                if key in psi_ports
+                and up("psiphon", psi_ports[key], transport)]
+    if psi_live:
+        loc = protocols.psiphon_location(base)
+        lines.append(" Psiphon     : %s via HTTP Custom (Server entry below)"
+                     % ", ".join(psi_live))
+        if loc:
+            lines.append("   Location    : %s" % loc)
         entry = _psiphon_entry(base)
         if entry:
             lines += [

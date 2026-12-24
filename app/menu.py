@@ -571,6 +571,88 @@ def _ask_yn(label, default="n"):
         print(c("red", "Invalid option")); return None
     return sel in ("y", "yes")
 
+
+def _flag(code):
+    return "".join(chr(0x1F1E6 + ord(ch) - 65) for ch in code)
+
+def _psiphon_install_opts():
+    """Reference-style Psiphon install: protocol ports (0=disable) with
+    busy-port holder warning + re-prompt, location list, port checks."""
+    print("--- 🚀 Installing Psiphon Server ---")
+    print("🛡️ Protocol ports (0 = disable a protocol, q = cancel):")
+    opts, chosen = {}, {}
+    for key, label, _proto, transport, default in protocols.PSIPHON_PROTOCOLS:
+        while True:
+            sel = ask("👉 %s port (%s) [default %d]"
+                      % (label, transport, default), str(default))
+            if sel.lower() == "q":
+                return None
+            if not sel.isdigit() or int(sel) > 65535:
+                print(c("red", "Invalid port — enter 1-65535 or 0 to disable"))
+                continue
+            port = int(sel)
+            if port == 0:
+                opts[key + "_port"] = 0
+                break
+            if port in chosen:
+                print(c("red", "⚠️ Port %d already chosen for %s — "
+                        "psiphond needs distinct port numbers"
+                        % (port, chosen[port])))
+                continue
+            holder = protocols.port_holder(port, transport)
+            if holder and holder != "psiphond":
+                print(c("yellow", "⚠️ Port %d/%s is already used by %s — "
+                        "choose another port or 0 to disable %s"
+                        % (port, transport, holder, label)))
+                continue
+            opts[key + "_port"] = port
+            chosen[port] = label
+            break
+    if not any(opts.values()):
+        print(c("red", "All protocols disabled — nothing to install"))
+        return None
+    print("🌐 Server location (label shown in the app; use the country "
+          "this VPS is in):")
+    locs = protocols.PSIPHON_LOCATIONS
+    for i in range(0, len(locs), 2):
+        left = "[%2d] %s %s (%s)" % (i + 1, _flag(locs[i][0]),
+                                     locs[i][1], locs[i][0])
+        right = ""
+        if i + 1 < len(locs):
+            right = "[%2d] %s %s (%s)" % (i + 2, _flag(locs[i + 1][0]),
+                                          locs[i + 1][1], locs[i + 1][0])
+        print(" %-38s %s" % (left, right))
+    print("Or type any 2-letter country code, or 'none' for no location.")
+    while True:
+        sel = ask("👉 Select location [default 🇸🇬 SG - Singapore]", "1")
+        if sel.lower() == "q":
+            return None
+        if sel.isdigit() and 1 <= int(sel) <= len(locs):
+            opts["location"] = locs[int(sel) - 1][0]
+            break
+        if sel.lower() == "none":
+            opts["location"] = "none"
+            break
+        if len(sel) == 2 and sel.isalpha():
+            opts["location"] = sel.upper()
+            break
+        print(c("red", "Invalid location — number 1-%d, 2-letter code, "
+                "or 'none'" % len(locs)))
+    for key, label, _proto, transport, _default in protocols.PSIPHON_PROTOCOLS:
+        port = opts[key + "_port"]
+        if not port:
+            continue
+        print("🔍 Checking if port %d is available..." % port)
+        holder = protocols.port_holder(port, transport)
+        if holder and holder != "psiphond":
+            print(c("red", "❌ Port %d/%s is used by %s"
+                    % (port, transport, holder)))
+            return None
+        print(c("green", "✅ Port %d is free to use." % port))
+        print(protocols.firewall_note())
+    print("⚙️ Setting up Psiphon server...")
+    return opts
+
 def _install_opts(name):
     """single-screen install prompts. Returns opts dict, or None to cancel.
     Blank = labelled default, 0 = cancel."""
@@ -669,23 +751,7 @@ def _install_opts(name):
             return None
         return {"passwords": passwords, "dnat": dnat}
     if name == "psiphon":
-        ossh = _ask_port("OSSH port (tcp)", protocols.psiphon_ossh_port())
-        if ossh is None:
-            return None
-        opts = {"ossh_port": ossh}
-        for key, label in (("ssh_port", "SSH port (tcp, 0 = disable)"),
-                           ("quic_port", "QUIC-OSSH port (udp, 0 = disable)"),
-                           ("tls_port", "TLS-OSSH port (tcp, 0 = disable)")):
-            sel = ask(label, "0")
-            if not sel.isdigit() or int(sel) > 65535:
-                print(c("red", "Invalid port")); return None
-            opts[key] = int(sel)
-        loc = ask("Location code e.g. SG (blank = none, marker only)", "")
-        if loc:
-            opts["location"] = loc.upper()[:2]
-        print("Note: ports apply only when psiphond config is first "
-              "generated; existing config is kept.")
-        return opts
+        return _psiphon_install_opts()
     if name in protocols.PANELS:
         print(item(1, "Install the latest version"))
         print(item(2, "Install a specific version"))
@@ -711,9 +777,15 @@ def _protocol_action(name, verb):
     print(protocols.info(name))
     try:
         if verb == "install":
-            if row and row["active"]:
+            if row and row["active"] and name != "psiphon":
                 print(c("green", "\u2705 Already Active (no reinstall needed)"))
                 return
+            if row and row["active"] and name == "psiphon":
+                if ask("Psiphon is Active — reinstall/reconfigure "
+                       "protocols, ports and location? Old config/entry "
+                       "is backed up first (y/n, blank to cancel)", "") \
+                        .lower() not in ("y", "yes"):
+                    print("Cancelled."); return
             free = protocols.disk_free_mb()
             need = protocols.disk_min_mb(name)
             print("Disk free: %dMB (minimum required: %dMB)" % (free, need))
