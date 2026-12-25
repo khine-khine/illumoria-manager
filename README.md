@@ -127,6 +127,15 @@ menu restart-service NAME
 - **UDP Custom / ZiVPN**: ePro UDP Custom နဲ့ ZiVPN က Hysteria-1 အခြေခံ closed-source binary တွေ၊ protocol spec မထုတ်ထားလို့ exact client compatibility က သူတို့ binary မသုံးဘဲ လုပ်မရဘူး။ ဒီ relay တွေက ကိုယ်ပိုင် auth handshake (`ILLU-UDP1 <user> <pass>` / `ILLU-ZI1 <user> <pass>`) နဲ့ SSH stream ကို UDP ထဲ သယ်တယ် — locked/expired/quota/connection limit စစ်တယ်၊ byte usage မှတ်တယ်။ HTTP Custom UDP Custom mode / ZiVPN app နဲ့ မရဘူး
 - **HCR**: proprietary framed protocol, spec မရှိ။ HCR-equivalent က TLS tunnel (8445) — SSH+SSL/stunnel mode နဲ့ ချိတ်ရုံပဲ၊ official HCR client မရဘူး
 - **Psiphon**: official open-source psiphond အစစ်၊ protocol ၄ မျိုး (OSSH/SSH/QUIC-OSSH/TLS-OSSH) + server location (နိုင်ငံ ၁၆ ခု / custom code / none) ရွေးရ။ Install ချိန် port ပြည့်နေရင် ဘယ် service သုံးနေလဲ ပြပြီး ပြန်တောင်းတယ် (service မသတ်ဘူး)။ Reinstall ဆို config/entry အဟောင်း backup အရင်ယူပြီး verify မအောင်ရင် rollback ပြန်လုပ်တယ်။ Binary က glibc မကိုက်ရင် (AlmaLinux မှာ prebuilt binary ပြဿနာ) static source build ပြန်ဆောက်တယ်၊ မရရင် FAILED အမှန်ပြတယ်။ Client က server-entry.dat ကို TargetServerEntry ထဲ ထည့်ရတယ် — သာမန် Psiphon app က ကိုယ်ပိုင် server entry လက်မခံဘူး
+
+### Psiphon Region label နဲ့ Exit IP (အရေးကြီး)
+
+Psiphon open-source code စစ်ဆေးချက်အရ **Region ဆိုတာ app မှာ ပြတဲ့ label/filter ပဲ ဖြစ်ပါတယ်**။ Client က region ကိုက်တဲ့ server entry ကို ရွေးတာပဲ ရှိပြီး၊ traffic က အဲ့ server ရဲ့ IP ကနေပဲ ထွက်ပါတယ်။
+
+- Amsterdam (Netherlands) server မှာ location **US** ရွေးထားရင် app မှာ US လို့ ပြပေမယ့် IP စစ်ရင် **Netherlands** ပဲ ထွက်ပါမယ်။ တခြားနိုင်ငံ ရွေးလိုက်ရုံနဲ့ exit နိုင်ငံ မပြောင်းပါဘူး။
+- Install ချိန် manager က server ရဲ့ တကယ့်နိုင်ငံကို IP geolocation နဲ့ auto-detect လုပ်ပြီး default ထားပေးပါတယ်။ မကိုက်တဲ့ label ရွေးရင် warning + confirm တောင်းပါတယ်။
+- Client config နဲ့ protocol info မှာ **Region label / Exit IP / Exit country** သုံးခုလုံး ပြထားလို့ မကိုက်ရင် မြင်ရပါတယ်။
+- **Multi-region လိုချင်ရင် နိုင်ငံအလိုက် VPS လိုပါတယ်** — US IP လိုချင် US VPS မှာ Psiphon တင်၊ SG IP လိုချင် SG VPS မှာ တင်ပါ။ Server တစ်ခုတည်းက နိုင်ငံအစုံ IP ထုတ်ပေးလို့ မရပါဘူး။
 - SSL/WSS/HCR cert က Let's Encrypt အစစ် (`menu proto-install letsencrypt`, HTTP-01, Cloudflare token server ပေါ် မတင်ဘူး), auto-renew + deploy hook ပါတယ် (renew ချိန် WS proxy :80 ခဏ ရပ်တယ်)
 - OpenVPN usage ကို manager DB quota ထဲ ပေါင်းတယ် (status log delta), quota ပြည့်ရင် lock + management interface ကနေ disconnect, connection limit လည်း management ကနေ ပိုတာ ပိတ်တယ် (5 မိနစ် cron)
 

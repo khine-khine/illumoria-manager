@@ -218,11 +218,30 @@ def client_config(username, password=None, save=True, status_rows=None,
                 and up("psiphon", psi_ports[key], transport)]
     if psi_live:
         loc = protocols.psiphon_location(base)
+        entry = _psiphon_entry(base)
+        exit_ip = None
+        if entry:
+            m = re.search(r'"ipAddress"\s*:\s*"([^"]+)"', entry)
+            if m:
+                exit_ip = m.group(1)
+        if not exit_ip and _is_ip(domain):
+            exit_ip = domain
+        exit_country = protocols.detect_server_country(base)
         lines.append(" Psiphon     : %s via HTTP Custom (Server entry below)"
                      % ", ".join(psi_live))
-        if loc:
-            lines.append("   Location    : %s" % loc)
-        entry = _psiphon_entry(base)
+        lines.append("   Region label: %s%s" % (
+            loc or "none",
+            " (%s)" % protocols.country_name(loc) if loc else ""))
+        lines.append("   Exit IP     : %s" % (exit_ip or domain))
+        lines.append("   Exit country: %s%s" % (
+            exit_country or "unknown",
+            " (%s)" % protocols.country_name(exit_country)
+            if exit_country else ""))
+        if loc and exit_country and loc != exit_country:
+            lines.append("   ⚠️ Region label ≠ exit country: app မှာ %s "
+                         "ပြပေမယ့် IP စစ်ရင် %s ပဲ ထွက်ပါမယ် "
+                         "(region is label/filter only)"
+                         % (loc, exit_country))
         if entry:
             lines += [
                 "   Server entry (keep private - do not share):",

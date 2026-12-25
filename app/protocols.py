@@ -268,6 +268,103 @@ def psiphon_location(base=None):
         loc = ""
     return loc.upper() if loc and loc.lower() != "none" else None
 
+# Psiphon region is a label/filter only (reverse-engineering finding,
+# 2026-12-25): the client picks a server entry whose region matches,
+# but traffic always egresses from that server's own IP. Choosing
+# another country does NOT change the exit country.
+PSIPHON_COUNTRY_NAMES = dict(PSIPHON_LOCATIONS)
+PSIPHON_COUNTRY_NAMES.update({
+    "BG": "Bulgaria", "MM": "Myanmar", "FR": "France", "PL": "Poland",
+    "SE": "Sweden", "CH": "Switzerland", "FI": "Finland", "NO": "Norway",
+    "ES": "Spain", "IT": "Italy", "AT": "Austria", "CZ": "Czechia",
+    "RO": "Romania", "UA": "Ukraine", "TR": "Turkey", "AE": "UAE",
+    "CN": "China", "PK": "Pakistan", "BD": "Bangladesh", "NP": "Nepal",
+    "LK": "Sri Lanka", "KH": "Cambodia", "LA": "Laos", "PH": "Philippines",
+    "NZ": "New Zealand", "BR": "Brazil", "MX": "Mexico", "ZA": "South Africa",
+})
+
+def country_name(code):
+    if not code:
+        return "unknown"
+    return PSIPHON_COUNTRY_NAMES.get(code.upper(), code.upper())
+
+# Free IP-geolocation endpoints (plain-text country code first).
+GEO_ENDPOINTS = (
+    "https://ipapi.co/country/",
+    "https://ipinfo.io/country",
+    "https://api.country.is",
+)
+
+def _fetch_text(url):
+    try:
+        r = subprocess.run(
+            ["curl", "-s", "--max-time", "5", url],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            universal_newlines=True, timeout=8)
+        return (r.stdout or "").strip()
+    except Exception:
+        return ""
+
+def _parse_country(text):
+    """Country code from a geolocation response (plain 'BG' or JSON)."""
+    text = (text or "").strip()
+    if re.match(r"^[A-Za-z]{2}$", text):
+        return text.upper()
+    m = re.search(r'"country(?:_code)?"\s*:\s*"([A-Za-z]{2})"', text)
+    return m.group(1).upper() if m else None
+
+def detect_server_country(base=None, fetch=None, use_cache=True,
+                          cache_only=False):
+    """Actual country of this server's public IP, or None if unknown.
+
+    Cached in psiphon/exit-country marker after first detection so
+    menu/config/info do not hit the network every time. `fetch` is
+    injectable for tests (url -> response text). cache_only=True never
+    touches the network (for status rendering)."""
+    cache = _marker_path("psiphon/exit-country", base)
+    if use_cache:
+        try:
+            code = open(cache).read().strip().upper()
+            if re.match(r"^[A-Z]{2}$", code):
+                return code
+        except Exception:
+            pass
+    if cache_only:
+        return None
+    fetch = fetch or _fetch_text
+    for url in GEO_ENDPOINTS:
+        code = _parse_country(fetch(url))
+        if code:
+            try:
+                os.makedirs(os.path.dirname(cache), exist_ok=True)
+                with open(cache, "w") as f:
+                    f.write(code + "\n")
+            except Exception:
+                pass
+            return code
+    return None
+
+def psiphon_region_warning(location=None, detected=None):
+    """Burmese/English warning: region label != exit country."""
+    lines = [
+        "⚠️ Region ဆိုတာ app မှာ ပြတဲ့ label/filter ပဲ ဖြစ်ပါတယ်။ "
+        "Exit IP က ဒီ server ရဲ့ IP အတိုင်းပဲ ထွက်ပါတယ် — "
+        "တခြားနိုင်ငံ ရွေးလိုက်ရုံနဲ့ exit နိုင်ငံ မပြောင်းပါဘူး။",
+        "⚠️ Region is only a label/filter shown in the app. Exit IP is "
+        "this server's IP — choosing another country does NOT change "
+        "the exit country.",
+    ]
+    if location and detected and location.upper() != detected.upper():
+        lines.append(
+            "⚠️ Label %s (%s) ≠ exit %s (%s): app မှာ %s လို့ ပြပေမယ့် "
+            "IP စစ်ရင် %s ပဲ ထွက်ပါမယ်။ / App will show %s but IP "
+            "checks will show %s."
+            % (location.upper(), country_name(location),
+               detected.upper(), country_name(detected),
+               location.upper(), detected.upper(),
+               location.upper(), detected.upper()))
+    return "\n".join(lines)
+
 def psiphon_ports_display(base=None):
     ports = psiphon_ports(base)
     parts = ["%s %d/%s" % (label, ports[key], transport)
@@ -470,6 +567,11 @@ def status():
         else:
             active = service_active(svc) if svc else False
         pdisp = _dynamic_ports(name, pdisp)
+        if name == "psiphon" and installed(name):
+            loc = psiphon_location()
+            detected = detect_server_country(cache_only=True)
+            pdisp += " [region %s / exit %s]" % (
+                loc or "none", detected or "?")
         rows.append({"name": name, "label": label, "ports": pdisp,
                      "active": bool(active), "installed": installed(name),
                      "placeholder": name in PLACEHOLDERS})
@@ -1388,7 +1490,7 @@ _PSIPHON_FILES = ("psiphond.config", "psiphond-osl.config",
                   "server-entry.dat")
 
 def install_psiphon(ossh_port=None, ssh_port=None, quic_port=None,
-                    tls_port=None, location="SG"):
+                    tls_port=None, location=None):
     """Real Psiphon multi-protocol: OSSH/SSH/QUIC-OSSH/TLS-OSSH via
     official open-source psiphond. Ports None = reference defaults
     (8443/2222/8444/8445), 0 = disable that protocol. Busy ports held
@@ -1404,13 +1506,17 @@ def install_psiphon(ossh_port=None, ssh_port=None, quic_port=None,
         "ssh": 2222 if ssh_port is None else ssh_port,
         "quic": 8444 if quic_port is None else quic_port,
         "tls": 8445 if tls_port is None else tls_port})
-    if location is not None:
-        location = str(location).strip().upper()
-        if location in ("", "NONE"):
-            location = None
-        elif not re.match(r"^[A-Z]{2}$", location):
-            raise ValueError("Psiphon location must be a 2-letter country "
-                             "code or 'none'")
+    detected = detect_server_country()
+    if location is None:
+        # Default label = actual server country (region is label only;
+        # exit IP is this server either way). Fallback SG if unknown.
+        location = detected or "SG"
+    location = str(location).strip().upper()
+    if location in ("", "NONE"):
+        location = None
+    elif not re.match(r"^[A-Z]{2}$", location):
+        raise ValueError("Psiphon location must be a 2-letter country "
+                         "code or 'none'")
     # Busy-port guard: refuse ports held by anything except our psiphond.
     conflicts = []
     for key, label, _proto, transport, _default in PSIPHON_PROTOCOLS:
@@ -1552,11 +1658,16 @@ def install_psiphon(ossh_port=None, ssh_port=None, quic_port=None,
         _write_marker("psiphon/location", location or "none")
         unit("illumoria-psiphon", "Illumoria Psiphon server",
              "%s run" % binary, extra="WorkingDirectory=%s\n" % d)
-    return ("Psiphon %s, location %s (official open-source psiphond). %s. "
+    warn = ""
+    if location and detected and location != detected:
+        warn = "\n" + psiphon_region_warning(location, detected)
+    return ("Psiphon %s, region label %s, exit country %s (official "
+            "open-source psiphond). %s. "
             "%s Client needs the server entry: cat %s/server-entry.dat "
-            "into TargetServerEntry of a tunnel-core client config."
+            "into TargetServerEntry of a tunnel-core client config.%s"
             % (psiphon_ports_display(), location or "none",
-               "; ".join(notes), firewall_note(), d))
+               detected or "unknown",
+               "; ".join(notes), firewall_note(), d, warn))
 
 def uninstall_psiphon():
     remove_unit("illumoria-psiphon")
@@ -1693,8 +1804,17 @@ def info(name):
         lines.append("HTTP payload/CONNECT -> SSH (own equivalent; official "
                      "DTunnel-protocol mode will NOT connect)")
     if name == "psiphon":
+        loc = psiphon_location()
+        detected = detect_server_country()
         lines.append("Protocols: " + psiphon_ports_display())
-        lines.append("Location: " + (psiphon_location() or "none"))
+        lines.append("Region label: %s%s" % (
+            loc or "none",
+            " (%s)" % country_name(loc) if loc else ""))
+        lines.append("Exit country: %s%s (exit IP = this server IP)" % (
+            detected or "unknown",
+            " (%s)" % country_name(detected) if detected else ""))
+        if loc and detected and loc != detected:
+            lines.append(psiphon_region_warning(loc, detected))
         lines.append("Server entry: cat %s/psiphon/server-entry.dat" % BASE)
     if name in ("ssl-tunnel", "ws-proxy"):
         lines.append("Cert: %s" % ("Let's Encrypt" if le_cert() else "self-signed"))

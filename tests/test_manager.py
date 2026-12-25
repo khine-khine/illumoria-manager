@@ -97,6 +97,8 @@ class TestMenuCancelSafety(unittest.TestCase):
             return v if v else default  # real ask(): blank = default
         with mock.patch.object(menu, "ask", side_effect=fake_ask), \
              mock.patch.object(protocols, "port_holder", return_value=None), \
+             mock.patch.object(protocols, "detect_server_country",
+                               return_value="SG"), \
              mock.patch.object(protocols, "firewall_note",
                                return_value="fw note"):
             return menu._install_opts(name)
@@ -126,6 +128,37 @@ class TestMenuCancelSafety(unittest.TestCase):
     def test_invalid_port_cancels(self):
         self.assertIsNone(self._opts("ssl-tunnel", ["99999"]))
         self.assertIsNone(self._opts("ssl-tunnel", ["abc"]))
+
+    def _psiphon_opts_detected(self, answers, detected):
+        it = iter(answers)
+        def fake_ask(label, default=""):
+            v = next(it, "")
+            return v if v else default
+        with mock.patch.object(menu, "ask", side_effect=fake_ask), \
+             mock.patch.object(protocols, "port_holder", return_value=None), \
+             mock.patch.object(protocols, "detect_server_country",
+                               return_value=detected), \
+             mock.patch.object(protocols, "firewall_note",
+                               return_value="fw note"):
+            return menu._install_opts("psiphon")
+
+    def test_psiphon_default_is_detected_country(self):
+        # BG not in the 16-country list: blank still defaults to BG
+        opts = self._psiphon_opts_detected(["", "", "", "", ""], "BG")
+        self.assertEqual(opts["location"], "BG")
+        # NL in list: blank defaults to NL, not SG
+        opts = self._psiphon_opts_detected(["", "", "", "", ""], "NL")
+        self.assertEqual(opts["location"], "NL")
+
+    def test_psiphon_mismatch_needs_confirm(self):
+        # pick US (12) on NL server, confirm y -> US label kept
+        opts = self._psiphon_opts_detected(
+            ["", "", "", "", "12", "y"], "NL")
+        self.assertEqual(opts["location"], "US")
+        # confirm n -> re-prompt, then blank = detected NL
+        opts = self._psiphon_opts_detected(
+            ["", "", "", "", "12", "n", ""], "NL")
+        self.assertEqual(opts["location"], "NL")
 
 
 class TestProtocols(unittest.TestCase):
@@ -267,6 +300,8 @@ class TestClientConfig(unittest.TestCase):
         with mock.patch.object(phase4.db, "get_user", return_value=self.USER), \
              mock.patch.object(phase4.tools, "load_config",
                                return_value={"domain": domain}), \
+             mock.patch.object(protocols, "detect_server_country",
+                               return_value="NL"), \
              mock.patch.object(protocols, "installed", return_value=True):
             text, _ = phase4.client_config(
                 "t1", "pw", save=False, status_rows=rows,
@@ -302,6 +337,23 @@ class TestClientConfig(unittest.TestCase):
                                 base=d)
         self.assertIn(entry, text)
         self.assertIn("keep private", text)
+        self.assertIn("Exit IP     : 192.0.2.1", text)
+        self.assertIn("Exit country: NL (Netherlands)", text)
+
+    def test_psiphon_region_mismatch_visible(self):
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "psiphon"))
+            with open(os.path.join(d, "psiphon", "location"), "w") as f:
+                f.write("US\n")
+            entry = '0 0 0 0 {"tag":"fixture","ipAddress":"192.0.2.9"}'
+            with open(os.path.join(d, "psiphon", "server-entry.dat"), "w") as f:
+                f.write(entry.encode().hex())
+            text = self._config({"psiphon"}, {(22, "tcp"), (8444, "tcp")},
+                                base=d)
+        self.assertIn("Region label: US (United States)", text)
+        self.assertIn("Exit IP     : 192.0.2.9", text)
+        self.assertIn("Exit country: NL (Netherlands)", text)
+        self.assertIn("Region label ≠ exit country", text)
 
     def test_slowdns_real_domain(self):
         with tempfile.TemporaryDirectory() as d:
@@ -418,6 +470,40 @@ class TestPsiphonMulti(unittest.TestCase):
             self.assertEqual(protocols.psiphon_location(d), "BG")
             self.assertIn("QUIC-OSSH 8446/udp",
                           protocols.psiphon_ports_display(d))
+
+    def test_detect_country_mocked_and_cached(self):
+        with tempfile.TemporaryDirectory() as d:
+            calls = []
+            def fetch(url):
+                calls.append(url)
+                return "BG\n" if "ipapi" in url else ""
+            self.assertEqual(
+                protocols.detect_server_country(d, fetch=fetch), "BG")
+            # cached: second call must not fetch again
+            self.assertEqual(
+                protocols.detect_server_country(
+                    d, fetch=lambda u: "US"), "BG")
+            self.assertEqual(
+                protocols.detect_server_country(d, cache_only=True), "BG")
+        with tempfile.TemporaryDirectory() as d:
+            self.assertIsNone(
+                protocols.detect_server_country(d, cache_only=True))
+            # JSON endpoint shape + fallback order
+            def fetch2(url):
+                return '{"country":"NL"}' if "country.is" in url else "junk"
+            self.assertEqual(
+                protocols.detect_server_country(d, fetch=fetch2), "NL")
+        with tempfile.TemporaryDirectory() as d:
+            self.assertIsNone(protocols.detect_server_country(
+                d, fetch=lambda u: ""))
+
+    def test_region_warning_text(self):
+        w = protocols.psiphon_region_warning("US", "NL")
+        self.assertIn("label/filter", w)
+        self.assertIn("does NOT change", w)
+        self.assertIn("US", w)
+        self.assertIn("NL", w)
+        self.assertNotIn("≠", protocols.psiphon_region_warning("NL", "NL"))
 
     def test_glibc_incompatible_detected(self):
         fake = mock.Mock(stdout="", stderr=(

@@ -613,6 +613,15 @@ def _psiphon_install_opts():
         return None
     print("🌐 Server location (label shown in the app; use the country "
           "this VPS is in):")
+    detected = protocols.detect_server_country()
+    if detected:
+        print("📍 Detected server country: %s %s (%s) — default"
+              % (_flag(detected), protocols.country_name(detected),
+                 detected))
+    else:
+        print("📍 Could not auto-detect server country — "
+              "please pick manually.")
+    print(c("yellow", protocols.psiphon_region_warning()))
     locs = protocols.PSIPHON_LOCATIONS
     for i in range(0, len(locs), 2):
         left = "[%2d] %s %s (%s)" % (i + 1, _flag(locs[i][0]),
@@ -623,21 +632,41 @@ def _psiphon_install_opts():
                                           locs[i + 1][1], locs[i + 1][0])
         print(" %-38s %s" % (left, right))
     print("Or type any 2-letter country code, or 'none' for no location.")
+    if detected:
+        default_sel = detected
+        default_label = "%s %s - %s" % (
+            _flag(detected), detected, protocols.country_name(detected))
+    else:
+        default_sel = "1"
+        default_label = "🇸🇬 SG - Singapore"
     while True:
-        sel = ask("👉 Select location [default 🇸🇬 SG - Singapore]", "1")
+        sel = ask("👉 Select location [default %s]" % default_label,
+                  default_sel)
         if sel.lower() == "q":
             return None
         if sel.isdigit() and 1 <= int(sel) <= len(locs):
-            opts["location"] = locs[int(sel) - 1][0]
-            break
-        if sel.lower() == "none":
-            opts["location"] = "none"
-            break
-        if len(sel) == 2 and sel.isalpha():
-            opts["location"] = sel.upper()
-            break
-        print(c("red", "Invalid location — number 1-%d, 2-letter code, "
-                "or 'none'" % len(locs)))
+            location = locs[int(sel) - 1][0]
+        elif sel.lower() == "none":
+            location = "none"
+        elif len(sel) == 2 and sel.isalpha():
+            location = sel.upper()
+        else:
+            print(c("red", "Invalid location — number 1-%d, 2-letter "
+                    "code, or 'none'" % len(locs)))
+            continue
+        if detected and location != "none" and location != detected:
+            print(c("yellow", protocols.psiphon_region_warning(
+                location, detected)))
+            confirm = ask(
+                "⚠️ Label %s ထားပြီး exit က %s ပဲ ထွက်မှာ သေချာလား? "
+                "Continue with label %s while exit country is %s? "
+                "[y/N]" % (location, detected, location, detected),
+                "n").lower()
+            if confirm not in ("y", "yes"):
+                print("Location ပြန်ရွေးပါ / Please choose again.")
+                continue
+        opts["location"] = location
+        break
     for key, label, _proto, transport, _default in protocols.PSIPHON_PROTOCOLS:
         port = opts[key + "_port"]
         if not port:
