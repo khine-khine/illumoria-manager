@@ -1276,6 +1276,12 @@ WantedBy=multi-user.target
     else:
         remove_unit("illumoria-openvpn-tcp")
     _write_marker("openvpn/mode", mode)
+    # enable --now does not restart an already-running unit, so a
+    # reinstall/migration (e.g. tls-crypt) must restart explicitly or
+    # the old config keeps serving.
+    for proto in ("udp", "tcp"):
+        if mode in (proto, "both"):
+            run(["systemctl", "restart", "illumoria-openvpn-" + proto])
     # Client .ovpn: single file with UDP+TCP <connection> blocks, plus
     # legacy per-proto files. All embed the tls-crypt key -> 600.
     ca = open(os.path.join(pki, "ca.crt")).read()
