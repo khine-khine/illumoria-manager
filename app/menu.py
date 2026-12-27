@@ -1178,11 +1178,13 @@ def system_menu():
         print(item(15, "☁️  Cloudflare Domain Auto-Setup"))
         print(item(16, "💾 Auto Backup: %s" % tools.auto_backup_status()))
         print(item(17, "💾 Backup & Restore Menu"))
+        print(item(18, "🤖 Telegram Management Bot"))
+        print(item(19, "🌐 ZiVPN Web Panel"))
         print(item(0, "↩️  Return to Main Menu"))
         choice = prompt()
         if choice == "0":
             return
-        elif choice in ("4", "8", "10", "11", "12", "13", "14", "15", "16") \
+        elif choice in ("4", "8", "10", "11", "12", "13", "14", "15", "16", "18", "19") \
                 and _ro_blocked():
             pause()
         elif choice == "1":
@@ -1223,8 +1225,15 @@ def system_menu():
             else:
                 pause()
         elif choice == "9":
+            from . import logs as logmod
             which = ask("Which log? (manager/ssh)", "manager")
-            _safe(lambda: tools.logs_report(which if which in ("manager", "ssh") else "manager"))
+            level = ask("Level (ALL/ERROR/WARN/INFO)", "ALL")
+            search = ask("Search (blank = none)", "")
+            print(logmod.report(which if which in ("manager", "ssh") else "manager",
+                                level, search or None))
+            if ask("Export to file? (y/n)", "n") == "y":
+                print("Saved: " + logmod.export(which, level, search or None))
+            pause()
         elif choice == "10":
             auto_reboot_flow(); pause()
         elif choice == "11":
@@ -1262,6 +1271,25 @@ def system_menu():
             auto_backup_flow(); pause()
         elif choice == "17":
             backup_menu()
+        elif choice == "18":
+            from . import tgbot
+            print(tgbot.status())
+            if ask("Setup bot? (y/n)", "n") == "y":
+                token = ask("Bot token (from BotFather)", "")
+                admins = ask("Admin Telegram IDs (comma)", "")
+                report = ask("Scheduled report (daily/weekly/off)", "daily")
+                if token and admins:
+                    print(tgbot.setup(token, [x.strip() for x in admins.split(",") if x.strip()], report))
+            pause()
+        elif choice == "19":
+            from . import webpanel
+            print(webpanel.status())
+            if ask("Setup web panel? (y/n)", "n") == "y":
+                pw = ask("Panel password", "")
+                port = ask("Port", "8888")
+                if pw:
+                    print(webpanel.setup(pw, int(port or 8888)))
+            pause()
         else:
             print(c("red", "Invalid option"))
 

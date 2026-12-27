@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from app import checker, db, license as lic, menu, phase4, protocols, system, tools, users
+from app import checker, db, license as lic, logs as logmod, menu, phase4, protocols, system, tgbot, tools, users, webpanel
 
 def usage():
     print("Usage: menu                      interactive TUI")
@@ -25,7 +25,9 @@ def usage():
     print("       menu auto-backup on|off|status [HH:MM] [KEEP] | auto-backup-run")
     print("       menu auto-reboot on|off|status [HH:MM]")
     print("       menu theme list | theme set NAME")
-    print("       menu logs [manager|ssh]")
+    print("       menu logs [manager|ssh] [LEVEL] [SEARCH] | logs-export")
+    print("       menu tgbot setup TOKEN ADMIN_IDS [daily|weekly|off] | status | run | report")
+    print("       menu webpanel setup PASSWORD [PORT] | status | run")
     print("       menu domain [set DOMAIN]")
     print("       menu restart-service NAME")
     print("       menu bulk-create PREFIX COUNT [DAYS] [QUOTA_GB] [CONN]")
@@ -60,7 +62,7 @@ def main(argv):
                "-h", "--help", "help")
     _view = ("list-users", "proto-status", "proto-info", "traffic",
              "traffic-live", "speedtest", "online", "sysinfo",
-             "services", "logs", "client-config")
+             "services", "logs", "logs-export", "client-config")
     _view_conditional = (
         (cmd == "anti-torrent" and args and args[0] in
          ("status", "apply-if-enabled")) or
@@ -195,7 +197,34 @@ def main(argv):
             tools.set_config("theme", args[1])
             print("Theme set: " + args[1])
     elif cmd == "logs":
-        print(tools.logs_report(args[0] if args else "manager"))
+        print(logmod.report(args[0] if args else "manager",
+                            args[1] if len(args) > 1 else "ALL",
+                            args[2] if len(args) > 2 else None))
+    elif cmd == "logs-export":
+        print(logmod.export(args[0] if args else "manager",
+                            args[1] if len(args) > 1 else "ALL",
+                            args[2] if len(args) > 2 else None))
+    elif cmd == "tgbot" and args:
+        if args[0] == "setup" and len(args) >= 3:
+            print(tgbot.setup(args[1], args[2].split(","),
+                              args[3] if len(args) > 3 else "daily"))
+        elif args[0] == "status":
+            print(tgbot.status())
+        elif args[0] == "run":
+            return tgbot.run()
+        elif args[0] == "report":
+            print(tgbot.send_report(tgbot.load_cfg()))
+        else:
+            usage(); return 2
+    elif cmd == "webpanel" and args:
+        if args[0] == "setup" and len(args) >= 2:
+            print(webpanel.setup(args[1], int(args[2]) if len(args) > 2 else 8888))
+        elif args[0] == "status":
+            print(webpanel.status())
+        elif args[0] == "run":
+            return webpanel.run()
+        else:
+            usage(); return 2
     elif cmd == "domain":
         if args and args[0] == "set" and len(args) > 1:
             print(tools.set_domain(args[1]))

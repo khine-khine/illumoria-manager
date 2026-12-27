@@ -746,3 +746,36 @@ class PhaseABackupSystemUsersTest(unittest.TestCase):
             tar.addfile(info, io.BytesIO(data))
         with self.assertRaises(ValueError):
             backup.restore_backup(path, root=tempfile.mkdtemp())
+
+class PhaseBCTest(unittest.TestCase):
+    def test_logs_filter_search_export(self):
+        from app import logs as L
+        lines = ["INFO ok", "ERROR boom", "WARNING careful", "INFO needle here"]
+        self.assertEqual(L.filter_lines(lines, "ERROR"), ["ERROR boom"])
+        self.assertEqual(L.filter_lines(lines, "WARN"), ["WARNING careful"])
+        self.assertEqual(L.filter_lines(lines, "ALL", "needle"), ["INFO needle here"])
+        import tempfile
+        p = L.export("manager", "ALL", None, dest_dir=tempfile.mkdtemp())
+        self.assertTrue(os.path.exists(p))
+        self.assertEqual(oct(os.stat(p).st_mode)[-3:], "600")
+
+    def test_tgbot_admin_only_and_stats(self):
+        from app import tgbot
+        cfg = {"token": "x", "admins": [1], "report": "daily", "last_report": 0}
+        self.assertIn("Admin only", tgbot.handle(cfg, {"chat": {"id": 9}, "from": {"id": 2}, "text": "/stats"}, {}))
+        self.assertTrue(tgbot.report_due(cfg, now=90000))
+        cfg["last_report"] = 90000
+        self.assertFalse(tgbot.report_due(cfg, now=90001))
+
+    def test_webpanel_auth_i18n_page(self):
+        from app import webpanel
+        import tempfile
+        path = os.path.join(tempfile.mkdtemp(), "webpanel.json")
+        salt = "testsalt"
+        webpanel.save_cfg({"salt": salt, "hash": webpanel._hash("pw123", salt), "port": 8888}, path)
+        cfg = webpanel.load_cfg(path)
+        self.assertTrue(webpanel.check_password("pw123", cfg))
+        self.assertFalse(webpanel.check_password("wrong", cfg))
+        for lang in ("en", "my", "th"):
+            self.assertIn("Illumoria", webpanel.page(lang, "light", "x"))
+        self.assertIn("not compatible", webpanel.I18N["en"]["note"])
