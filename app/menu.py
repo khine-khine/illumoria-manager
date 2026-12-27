@@ -54,6 +54,10 @@ def header():
     _lic = lic.header_line()
     _lab, _, _val = _lic.partition(":")
     print(c("orange", _lab.strip()) + " : " + c("green", _val.strip()))
+    if lic.read_only():
+        print(c("yellow", "⚠️ License expired — READ-ONLY grace (%d day(s) left). "
+                "View only; press L in main menu to activate a new key. "
+                "Clients keep running." % lic.grace_days_left()))
     print(c("blue", "-" * width))
     managed = len(db.list_users())
     rows = [
@@ -79,6 +83,27 @@ def pause():
         input(c("dim", "Press Enter to continue..."))
     except (EOFError, KeyboardInterrupt):
         pass
+
+def _ro_blocked():
+    """True (with message) when expiry read-only grace blocks a mutation."""
+    if lic.read_only():
+        print(c("red", "🔒 Read-only grace — license expired, %d day(s) left "
+                "to renew. Changes are blocked; view/list/config still work, "
+                "clients keep running. Press L in main menu to activate."
+                % lic.grace_days_left()))
+        return True
+    return False
+
+def _activate_flow():
+    print("License key အသစ် ထည့်ပါ (blank = cancel):")
+    try:
+        key = input("Key: ").strip()
+    except (EOFError, KeyboardInterrupt):
+        return
+    if not key:
+        print("Cancelled."); return
+    ok, msg = lic.activate(key)
+    print(c("green" if ok else "red", msg))
 
 def ask(label, default=""):
     suffix = " [%s]" % default if default != "" else ""
@@ -149,6 +174,7 @@ def pick_one(action):
     return None
 
 def create_flow(trial=False):
+    if _ro_blocked(): return
     username = ask("Username (blank to cancel)")
     if not username:
         print("Cancelled."); return
@@ -175,6 +201,7 @@ def create_flow(trial=False):
     print(c("green" if ok else "red", ("✅ " if ok else "❌ ") + msg))
 
 def bulk_flow():
+    if _ro_blocked(): return
     prefix = ask("Username prefix (e.g. vip, blank to cancel)")
     if not prefix:
         print("Cancelled."); return
@@ -191,6 +218,7 @@ def bulk_flow():
     print(c("green" if created else "red", msg))
 
 def batch_user_flow(action):
+    if _ro_blocked(): return
     rows = user_table()
     if not rows:
         return
@@ -214,6 +242,7 @@ def batch_user_flow(action):
             print(users.renew_user(u["username"], days)[1])
 
 def edit_flow():
+    if _ro_blocked(): return
     u = pick_one("edit")
     if not u:
         print("Cancelled."); return
@@ -271,6 +300,7 @@ def banner_flow():
         print("Current banner text preview:")
         for line in cur.splitlines():
             print("  | " + line)
+    if _ro_blocked(): return
     style = ask("Style classic/minimal/boxed (blank to cancel)", "")
     if not style:
         print("Cancelled."); return
@@ -299,6 +329,7 @@ def banner_flow():
     print(c("green", "✅ " + phase4.set_banner(style, text)))
 
 def cf_flow():
+    if _ro_blocked(): return
     print("Creates A (DNS-only) + NS records via Cloudflare API,")
     print("sets domain and issues Let's Encrypt cert.")
     domain = ask("Domain/subdomain (blank to cancel)", "")
@@ -324,6 +355,7 @@ def cf_flow():
 def anti_torrent_flow():
     cfg = tools.load_config()
     print("Block Torrent (Anti-P2P): %s" % ("ON" if cfg["anti_torrent"] else "OFF"))
+    if _ro_blocked(): return
     onoff = ask("Enable anti-torrent? (y/n, blank to cancel)", "")
     if not onoff:
         print("Cancelled."); return
@@ -333,6 +365,7 @@ def auto_reboot_flow():
     cfg = tools.load_config()
     ar = cfg["auto_reboot"]
     print("Auto-Reboot Task: %s" % (("ON " + ar["time"]) if ar["enabled"] else "OFF"))
+    if _ro_blocked(): return
     onoff = ask("Enable auto reboot? (y/n, blank to cancel)", "")
     if not onoff:
         print("Cancelled."); return
@@ -343,6 +376,7 @@ def backup_flow():
     print(c("green", "✅ Backup: " + backup.create_backup()))
 
 def restore_flow():
+    if _ro_blocked(): return
     items = backup.list_backups()
     if not items:
         print(c("yellow", "No backups yet.")); return
@@ -351,14 +385,20 @@ def restore_flow():
     sel = prompt("Select backup (0 cancel): ")
     if sel.isdigit() and 1 <= int(sel) <= len(items):
         if ask("Type RESTORE to confirm") == "RESTORE":
-            backup.restore_backup(items[int(sel) - 1])
-            print(c("green", "✅ Restored"))
+            summary = backup.restore_backup(items[int(sel) - 1])
+            print(c("green", "✅ Restored (system users: group %s, "
+                    "created %s, updated %s, skipped %s)"
+                    % (summary["group"],
+                       ",".join(summary["created"]) or "-",
+                       ",".join(summary["updated"]) or "-",
+                       ",".join(summary["skipped"]) or "-")))
         else:
             print("Cancelled.")
     else:
         print("Cancelled.")
 
 def cleanup_expired_flow():
+    if _ro_blocked(): return
     now = int(time.time())
     expired = [u for u in db.list_users() if u["expires_at"] <= now]
     if not expired:
@@ -384,6 +424,7 @@ def _version_in(src_dir):
         return "?"
 
 def tarball_update(confirm=True):
+    if _ro_blocked(): return False
     """Auto-update without git: download latest main tarball, extract to
     temp, run its install.sh (idempotent: DB/users/protocols/license/
     domain kept). Download/extract failure keeps the old version —
@@ -437,6 +478,7 @@ def tarball_update(confirm=True):
         shutil.rmtree(tmp, ignore_errors=True)
 
 def update_flow():
+    if _ro_blocked(): return
     candidates = [os.environ.get("ILLUMORIA_SRC", ""), "/opt/illumoria-manager",
                   "/root/illumoria-manager", os.path.expanduser("~/illumoria-manager")]
     repo = next((d for d in candidates if d and os.path.isdir(os.path.join(d, ".git"))), None)
@@ -483,6 +525,7 @@ def auto_execution_status():
     return os.path.exists(CRON_PATH)
 
 def auto_execution_flow():
+    if _ro_blocked(): return
     on = auto_execution_status()
     print("Auto Execution (checker cron: expiry/quota/conn-limit): %s"
           % ("ON" if on else "OFF"))
@@ -502,6 +545,7 @@ def auto_execution_flow():
         print(c("yellow", "⚠️ Auto Execution OFF — expiry/quota/conn-limit no longer enforced"))
 
 def uninstall_flow():
+    if _ro_blocked(): return False
     print(c("red", "⚠️ DANGER: uninstall Illumoria Manager"))
     print("Removes: manager code, menu command, protocol services/units,")
     print("checker cron, sshd drop-ins. Managed user accounts are KEPT")
@@ -804,6 +848,7 @@ def _install_opts(name):
 def _protocol_action(name, verb):
     row = next((r for r in protocols.status() if r["name"] == name), None)
     print(protocols.info(name))
+    if _ro_blocked(): return
     try:
         if verb == "install":
             if row and row["active"] and name != "psiphon":
@@ -867,6 +912,8 @@ def _nginx_manage():
         try:
             if choice == "0":
                 return
+            elif _ro_blocked():
+                pass
             elif choice == "1":
                 print(protocols.service_action(
                     "nginx", "stop" if active else "start"))
@@ -1015,6 +1062,8 @@ def _dt_manage():
         choice = prompt()
         if choice == "0":
             return
+        elif _ro_blocked():
+            pause()
         elif choice == "1":
             print(protocols.service_action(
                 "illumoria-dt-proxy", "stop" if active else "start")); pause()
@@ -1092,6 +1141,7 @@ def backup_menu():
 def auto_backup_flow():
     ab = tools.load_config()["auto_backup"]
     print(tools.auto_backup_status())
+    if _ro_blocked(): return
     onoff = ask("Enable auto backup? (y/n, blank to cancel)", "")
     if not onoff:
         print("Cancelled."); return
@@ -1132,6 +1182,9 @@ def system_menu():
         choice = prompt()
         if choice == "0":
             return
+        elif choice in ("4", "8", "10", "11", "12", "13", "14", "15", "16") \
+                and _ro_blocked():
+            pause()
         elif choice == "1":
             _safe(traffic_flow)
         elif choice == "2":
@@ -1139,7 +1192,9 @@ def system_menu():
         elif choice == "3":
             print(tools.online_report())
             rows = tools.online_users()
-            if rows:
+            if rows and lic.read_only():
+                _ro_blocked()
+            elif rows:
                 for i, r in enumerate(rows, 1):
                     print(" [%d] Kick %s" % (i, r["username"]))
                 sel = prompt("Kick which? (0 = none): ")
@@ -1296,6 +1351,8 @@ def _single_screen_menu():
         if choice == "0":
             print(c("cyan", "Goodbye."))
             return
+        elif choice.lower() == "l":
+            _activate_flow(); pause()
         elif choice == "99":
             if uninstall_flow():
                 return
@@ -1318,6 +1375,14 @@ def _license_gate():
         st = lic.verify_online()
         if st == "valid":
             return True
+    if lic.read_only():
+        header()
+        print(c("yellow", "⚠️ License expired — read-only grace (%d day(s) "
+                "left). View only, clients keep running. "
+                "Press L in main menu to activate a new key."
+                % lic.grace_days_left()))
+        pause()
+        return True
     if lic.menu_allowed():
         return True
     header()
@@ -1351,6 +1416,8 @@ def main_menu():
             if choice == "0":
                 print(c("cyan", "Goodbye."))
                 return
+            elif choice.lower() == "l":
+                _activate_flow(); pause()
             elif choice == "1":
                 user_menu()
             elif choice == "2":

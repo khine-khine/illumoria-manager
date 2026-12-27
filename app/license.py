@@ -1,11 +1,14 @@
 """License activation/verification against the Illumoria license server.
 
 State file: /etc/illumoria-manager/license.json (600).
-States: valid | grace (offline, within 7 days of last verify) |
-expired | revoked | invalid | none.
+States: valid | expired-grace (expired <=7 days ago, menu read-only) |
+expired (past expiry+7d, activation only) | revoked | invalid | none |
+grace-expired (offline, last verify >7 days ago).
 Expired/revoked blocks the menu only; SSH/users/protocols keep running.
+During expired-grace the menu opens read-only: view/list/config/status
+allowed, every mutation blocked. Clients keep running throughout.
 """
-import json, os, subprocess, time
+import json, math, os, subprocess, time
 from datetime import datetime, timezone
 
 SERVER = os.environ.get(
@@ -13,7 +16,8 @@ SERVER = os.environ.get(
     "https://illumoria-license.ko1649101.workers.dev")
 CONF_DIR = os.environ.get("ILLUMORIA_CONF_DIR", "/etc/illumoria-manager")
 LICENSE_FILE = os.path.join(CONF_DIR, "license.json")
-GRACE_DAYS = 7
+GRACE_DAYS = 7            # offline verify grace (last_verified age)
+EXPIRY_GRACE_DAYS = 7     # read-only grace after expires_at
 
 
 def _now():
@@ -106,11 +110,48 @@ def verify_online():
         data["last_verified"] = _now()
         data["sig"] = resp.get("sig")
         save(data)
-        return "valid"
+        return state()
     err = resp.get("error", "invalid")
     data["status"] = err
+    if resp.get("expires_at"):
+        data["expires_at"] = resp["expires_at"]
     save(data)
-    return err if err in ("expired", "revoked") else "invalid"
+    if err == "expired":
+        return state()  # expired-grace (read-only) or expired
+    return err if err in ("revoked",) else "invalid"
+
+
+def expiry_ts(data=None):
+    data = load() if data is None else data
+    if not data:
+        return 0
+    return _parse_iso(data.get("expires_at") or "")
+
+
+def days_left(now=None, data=None):
+    """Whole days until expiry: ceil while valid (last day = 1),
+    0 on the expiry day boundary, negative days ago once expired.
+    None when no expiry is recorded."""
+    exp = expiry_ts(data)
+    if not exp:
+        return None
+    now = now if now is not None else _now()
+    diff = exp - now
+    if diff > 0:
+        return int(math.ceil(diff / 86400.0))
+    return -int((-diff) // 86400) if diff < 0 else 0
+
+
+def grace_days_left(now=None, data=None):
+    """Days of read-only grace remaining after expiry (0 when none)."""
+    exp = expiry_ts(data)
+    if not exp:
+        return 0
+    now = now if now is not None else _now()
+    if now <= exp:
+        return 0
+    left = exp + EXPIRY_GRACE_DAYS * 86400 - now
+    return int(math.ceil(left / 86400.0)) if left > 0 else 0
 
 
 def state(now=None):
@@ -123,6 +164,8 @@ def state(now=None):
         return "revoked"
     exp = _parse_iso(data.get("expires_at") or "")
     if exp and now > exp:
+        if now <= exp + EXPIRY_GRACE_DAYS * 86400:
+            return "expired-grace"
         return "expired"
     last = data.get("last_verified") or 0
     if now - last <= GRACE_DAYS * 86400:
@@ -130,16 +173,43 @@ def state(now=None):
     return "grace-expired"
 
 
-def menu_allowed():
-    return state() in ("valid",)
+def menu_allowed(now=None):
+    """Menu opens when valid, or read-only during expiry grace."""
+    return state(now) in ("valid", "expired-grace")
 
 
-def header_line():
+def read_only(now=None):
+    return state(now) == "expired-grace"
+
+
+def mutations_allowed(now=None):
+    return state(now) == "valid"
+
+
+def header_line(now=None):
     data = load()
     if not data:
         return "License Expiry : not activated"
     exp = (data.get("expires_at") or "")[:10]
-    st = state()
-    label = {"valid": "(Verified)", "expired": "(Expired)",
-             "revoked": "(Revoked)", "grace-expired": "(Verify needed)"}
-    return "License Expiry : %s %s" % (exp, label.get(st, ""))
+    st = state(now)
+    left = days_left(now, data)
+    if st == "valid":
+        suffix = "(Verified, %d day%s left)" % (
+            left, "" if left == 1 else "s") if left is not None \
+            else "(Verified)"
+    elif st == "expired-grace":
+        suffix = ("(Expired — read-only grace, %d day%s left to renew)"
+                  % (grace_days_left(now, data),
+                     "" if grace_days_left(now, data) == 1 else "s"))
+    elif st == "expired":
+        suffix = ("(Expired today)" if left == 0 else
+                  "(Expired %d day%s ago)" % (
+                      -left, "" if left == -1 else "s")) \
+            if left is not None else "(Expired)"
+    elif st == "revoked":
+        suffix = "(Revoked)"
+    elif st == "grace-expired":
+        suffix = "(Verify needed)"
+    else:
+        suffix = ""
+    return "License Expiry : %s %s" % (exp, suffix)

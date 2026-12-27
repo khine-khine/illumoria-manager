@@ -34,6 +34,8 @@ def usage():
     print("       menu banner [set STYLE [TEXT...]]")
     print("       menu ui-mode [submenu|single]")
     print("       menu license-activate KEY | license-status | license-verify")
+    print("       (expired license: 7-day read-only grace, then activation only;")
+    print("        --cron-check / auto-backup-run always run, clients keep running)")
     print("       menu update [--yes]   (auto-update, no git needed)")
     print("       menu cf-setup DOMAIN [IP] [--dry-run]  (token via CF_API_TOKEN env)")
 
@@ -48,6 +50,40 @@ def main(argv):
         menu.main_menu()
         return 0
     cmd, args = argv[0], argv[1:]
+    # License gate for CLI (menu has its own): valid = everything;
+    # expired-grace (expiry+7d) = view commands only, mutations blocked;
+    # past grace / revoked / none = license activation only.
+    # System jobs (--cron-check, auto-backup-run, anti-torrent
+    # apply-if-enabled) always run so clients keep working.
+    _always = ("--cron-check", "auto-backup-run",
+               "license-activate", "license-status", "license-verify",
+               "-h", "--help", "help")
+    _view = ("list-users", "proto-status", "proto-info", "traffic",
+             "traffic-live", "speedtest", "online", "sysinfo",
+             "services", "logs", "client-config")
+    _view_conditional = (
+        (cmd == "anti-torrent" and args and args[0] in
+         ("status", "apply-if-enabled")) or
+        (cmd == "auto-backup" and args and args[0] == "status") or
+        (cmd == "auto-reboot" and args and args[0] == "status") or
+        (cmd == "theme" and args and args[0] == "list") or
+        (cmd == "domain" and not (args and args[0] == "set")) or
+        (cmd == "banner" and not (args and args[0] == "set")) or
+        (cmd == "ui-mode" and not args))
+    if cmd not in _always and not lic.mutations_allowed():
+        if lic.read_only() and (cmd in _view or _view_conditional):
+            pass  # read-only grace: view allowed
+        elif lic.read_only():
+            print("🔒 Read-only grace — license expired, %d day(s) left "
+                  "to renew. Changes blocked; view commands still work, "
+                  "clients keep running. Activate: menu license-activate KEY"
+                  % lic.grace_days_left())
+            return 1
+        else:
+            print("🔑 License %s — activation only. "
+                  "Run: menu license-activate KEY "
+                  "(clients keep running)" % lic.state())
+            return 1
     if cmd == "--cron-check":
         checker.cron_check(verbose=True)
     elif cmd == "add-user" and len(args) >= 2:
@@ -227,6 +263,9 @@ def main(argv):
         ok, msg = lic.activate(args[0]); print(msg); return 0 if ok else 1
     elif cmd == "license-status":
         print(lic.header_line()); print("state:", lic.state())
+        print("days_left:", lic.days_left(),
+              "grace_days_left:", lic.grace_days_left(),
+              "read_only:", lic.read_only())
     elif cmd == "license-verify":
         print("state:", lic.verify_online())
     elif cmd in ("-h", "--help", "help"):

@@ -195,7 +195,7 @@ def client_config(username, password=None, save=True, status_rows=None,
     if up("openvpn", protocols.openvpn_tcp_port()):
         ovpn.append("TCP %d" % protocols.openvpn_tcp_port())
     if ovpn:
-        lines.append(" OpenVPN     : %s %s (.ovpn from admin)"
+        lines.append(" OpenVPN     : %s %s (client.ovpn UDP+TCP from admin)"
                      % (domain, " / ".join(ovpn)))
     if up("badvpn", 7300):
         lines.append(" BadVPN      : UDP gateway 127.0.0.1:7300 (after SSH connect)")

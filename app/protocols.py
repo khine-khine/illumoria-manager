@@ -1114,9 +1114,89 @@ def _default_iface():
                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True).stdout.split()
     return out[out.index("dev") + 1] if "dev" in out else "eth0"
 
+# OpenVPN hardening (Phase A): tls-crypt static key (control channel
+# encrypted + unauthenticated packets dropped), AEAD data ciphers only,
+# SHA256 auth, ECDH (dh none + prime256v1) instead of static DH params.
+OVPN_DATA_CIPHERS = "AES-256-GCM:AES-128-GCM"
+
+def openvpn_server_common(pki, plugin, tls_crypt_path):
+    return """dev tun
+ca %(pki)s/ca.crt
+cert %(pki)s/issued/server.crt
+key %(pki)s/private/server.key
+dh none
+ecdh-curve prime256v1
+tls-crypt %(tls_crypt)s
+data-ciphers %(ciphers)s
+auth SHA256
+topology subnet
+server 10.8.0.0 255.255.255.0
+push "redirect-gateway def1 bypass-dhcp"
+push "dhcp-option DNS 1.1.1.1"
+push "dhcp-option DNS 8.8.8.8"
+keepalive 10 120
+persist-key
+persist-tun
+verb 3
+plugin %(plugin)s login
+verify-client-cert none
+username-as-common-name
+duplicate-cn
+script-security 2
+""" % {"pki": pki, "plugin": plugin, "tls_crypt": tls_crypt_path,
+       "ciphers": OVPN_DATA_CIPHERS}
+
+def openvpn_client_config(domain, udp_port, tcp_port, ca, tls_key,
+                          mode="both"):
+    """Single .ovpn with <connection> blocks: UDP first, TCP fallback
+    (mode udp/tcp keeps only that block). CA + tls-crypt key embedded,
+    so the file itself is a secret: written 600."""
+    blocks = []
+    if mode in ("udp", "both"):
+        blocks.append("<connection>\nremote %s %d\nproto udp\n"
+                      "</connection>" % (domain, udp_port))
+    if mode in ("tcp", "both"):
+        blocks.append("<connection>\nremote %s %d\nproto tcp-client\n"
+                      "</connection>" % (domain, tcp_port))
+    return """client
+dev tun
+%s
+resolv-retry infinite
+nobind
+persist-key
+persist-tun
+auth-user-pass
+remote-cert-tls server
+data-ciphers %s
+auth SHA256
+verb 3
+<ca>
+%s</ca>
+<tls-crypt>
+%s</tls-crypt>
+""" % ("\n".join(blocks), OVPN_DATA_CIPHERS, ca, tls_key)
+
+def ensure_tls_crypt_key(path):
+    """Generate the tls-crypt static key once (600); keep an existing
+    key so already-issued client files keep working on reinstall."""
+    if os.path.exists(path) and os.path.getsize(path) > 0:
+        os.chmod(path, 0o600)
+        return path
+    ovpn = shutil.which("openvpn") or "/usr/sbin/openvpn"
+    for args in (["--genkey", "tls-crypt", path],
+                 ["--genkey", "secret", path]):
+        r = subprocess.run([ovpn] + args, stdout=subprocess.PIPE,
+                           stderr=subprocess.PIPE, universal_newlines=True)
+        if r.returncode == 0 and os.path.exists(path):
+            break
+    if not os.path.exists(path):
+        raise RuntimeError("openvpn tls-crypt key generation failed")
+    os.chmod(path, 0o600)
+    return path
+
 def install_openvpn(mode="both", udp_port=None, tcp_port=None):
     """single-screen protocol choice: udp | tcp | both (default both,
-    the pre-Phase-B behaviour)."""
+    the pre-Phase-B behaviour). tls-crypt + AEAD ciphers + ECDH."""
     if mode not in ("udp", "tcp", "both"):
         raise ValueError("openvpn mode must be udp|tcp|both")
     apt_install("openvpn", "easy-rsa", "iptables")
@@ -1134,33 +1214,15 @@ def install_openvpn(mode="both", udp_port=None, tcp_port=None):
         run([easyrsa, "build-ca", "nopass"], env=env, cwd=d)
         run([easyrsa, "gen-req", "server", "nopass"], env=env, cwd=d)
         run([easyrsa, "sign-req", "server", "server"], env=env, cwd=d)
-        run([easyrsa, "gen-dh"], env=env, cwd=d)
+        # No gen-dh: dh none + ecdh-curve prime256v1.
     plugin = "/usr/lib/x86_64-linux-gnu/openvpn/plugins/openvpn-plugin-auth-pam.so"
     if not os.path.exists(plugin):
         found = subprocess.run(["find", "/usr", "-name",
                                 "openvpn-plugin-auth-pam.so"],
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True).stdout.split()
         plugin = found[0] if found else plugin
-    common = """dev tun
-ca %(pki)s/ca.crt
-cert %(pki)s/issued/server.crt
-key %(pki)s/private/server.key
-dh %(pki)s/dh.pem
-topology subnet
-server 10.8.0.0 255.255.255.0
-push "redirect-gateway def1 bypass-dhcp"
-push "dhcp-option DNS 1.1.1.1"
-push "dhcp-option DNS 8.8.8.8"
-keepalive 10 120
-persist-key
-persist-tun
-verb 3
-plugin %(plugin)s login
-verify-client-cert none
-username-as-common-name
-duplicate-cn
-script-security 2
-""" % {"pki": pki, "plugin": plugin}
+    tls_crypt = ensure_tls_crypt_key(os.path.join(d, "tls-crypt.key"))
+    common = openvpn_server_common(pki, plugin, tls_crypt)
     udp_port = _check_port(udp_port or openvpn_udp_port(), "OpenVPN UDP port")
     tcp_port = _check_port(tcp_port or openvpn_tcp_port(), "OpenVPN TCP port")
     _write_marker("openvpn/udp-port", str(udp_port))
@@ -1168,12 +1230,12 @@ script-security 2
     write(os.path.join(d, "server-udp.conf"),
           "port %d\nproto udp\n" % udp_port + common +
           "status %s/openvpn-udp-status.log 5\nstatus-version 2\n"
-          "management 127.0.0.1 7506\n" % d)
+          "management 127.0.0.1 7506\n" % d, 0o600)
     write(os.path.join(d, "server-tcp.conf"),
           "port %d\nproto tcp-server\n" % tcp_port + common.replace(
               "10.8.0.0", "10.9.0.0") +
           "status %s/openvpn-tcp-status.log 5\nstatus-version 2\n"
-          "management 127.0.0.1 7507\n" % d)
+          "management 127.0.0.1 7507\n" % d, 0o600)
     # NAT + forwarding, re-applied at boot by a oneshot unit.
     iface = _default_iface()
     nets = {"udp": "10.8.0.0/24", "tcp": "10.9.0.0/24",
@@ -1214,28 +1276,23 @@ WantedBy=multi-user.target
     else:
         remove_unit("illumoria-openvpn-tcp")
     _write_marker("openvpn/mode", mode)
-    # Client .ovpn files (username/password auth, CA embedded).
+    # Client .ovpn: single file with UDP+TCP <connection> blocks, plus
+    # legacy per-proto files. All embed the tls-crypt key -> 600.
     ca = open(os.path.join(pki, "ca.crt")).read()
-    for proto, port in (("udp", udp_port), ("tcp", tcp_port)):
-        write(os.path.join(d, "client-%s.ovpn" % proto), """client
-dev tun
-proto %s
-remote %s %d
-resolv-retry infinite
-nobind
-persist-key
-persist-tun
-auth-user-pass
-remote-cert-tls server
-verb 3
-<ca>
-%s</ca>
-""" % ("udp" if proto == "udp" else "tcp-client", DOMAIN, port, ca))
+    tls_key = open(tls_crypt).read()
+    write(os.path.join(d, "client.ovpn"),
+          openvpn_client_config(DOMAIN, udp_port, tcp_port, ca, tls_key,
+                                mode), 0o600)
+    for proto in ("udp", "tcp"):
+        write(os.path.join(d, "client-%s.ovpn" % proto),
+              openvpn_client_config(DOMAIN, udp_port, tcp_port, ca,
+                                    tls_key, proto), 0o600)
     what = {"udp": "OpenVPN UDP %d" % udp_port,
             "tcp": "OpenVPN TCP %d" % tcp_port,
             "both": "OpenVPN UDP %d + TCP %d" % (udp_port, tcp_port)}[mode]
-    return ("%s, PAM username/password auth, client files "
-            "%s/client-udp.ovpn + client-tcp.ovpn" % (what, d))
+    return ("%s, tls-crypt + AES-256-GCM, PAM username/password auth, "
+            "client file %s/client.ovpn (UDP+TCP, keep secret)"
+            % (what, d))
 
 def uninstall_openvpn():
     remove_unit("illumoria-openvpn-udp")
@@ -1773,7 +1830,8 @@ def info(name):
     if name == "openvpn":
         lines.append("Mode: %s (udp=%d, tcp=%d, both)"
                      % (openvpn_mode(), openvpn_udp_port(), openvpn_tcp_port()))
-        lines.append("Client files: %s/openvpn/client-udp.ovpn, client-tcp.ovpn" % BASE)
+        lines.append("Client file: %s/openvpn/client.ovpn (UDP+TCP <connection> blocks, tls-crypt embedded, 600)" % BASE)
+        lines.append("Crypto: tls-crypt, data-ciphers " + OVPN_DATA_CIPHERS + ", auth SHA256, dh none/ecdh prime256v1")
         lines.append("Auth: managed username/password")
     if name in PANELS:
         kind = panel_kind()

@@ -269,7 +269,8 @@ class LicenseStateTest(unittest.TestCase):
         self._save()
         self.assertEqual(self.lic.state(), "valid")
         self.assertTrue(self.lic.menu_allowed())
-        self.assertIn("2099-01-01 (Verified)", self.lic.header_line())
+        self.assertIn("2099-01-01 (Verified,", self.lic.header_line())
+        self.assertIn("days left)", self.lic.header_line())
 
     def test_expired(self):
         self._save(expires_at="2020-01-01T00:00:00.000Z")
@@ -539,3 +540,209 @@ class TestPsiphonMulti(unittest.TestCase):
         self.assertEqual(opts, {"ossh_port": 8443, "ssh_port": 2223,
                                 "quic_port": 8446, "tls_port": 8447,
                                 "location": "US"})
+
+
+class PhaseALicenseGraceTest(unittest.TestCase):
+    """Expiry+7d read-only grace + days-left header (Phase A)."""
+    def setUp(self):
+        from app import license as lic
+        self.lic = lic
+        self.tmp = tempfile.mkdtemp()
+        self.old = (lic.CONF_DIR, lic.LICENSE_FILE)
+        lic.CONF_DIR = self.tmp
+        lic.LICENSE_FILE = self.tmp + "/license.json"
+
+    def tearDown(self):
+        self.lic.CONF_DIR, self.lic.LICENSE_FILE = self.old
+
+    def _save_expired_days_ago(self, days):
+        import time
+        from datetime import datetime, timezone
+        exp = time.time() - days * 86400
+        iso = datetime.fromtimestamp(exp, timezone.utc).strftime(
+            "%Y-%m-%dT%H:%M:%S.000Z")
+        self.lic.save({"key": "ILLU-TEST", "ip": "1.2.3.4",
+                       "status": "active", "expires_at": iso,
+                       "last_verified": time.time()})
+
+    def test_expired_within_7d_is_read_only_grace(self):
+        self._save_expired_days_ago(3)
+        self.assertEqual(self.lic.state(), "expired-grace")
+        self.assertTrue(self.lic.menu_allowed())
+        self.assertTrue(self.lic.read_only())
+        self.assertFalse(self.lic.mutations_allowed())
+        self.assertEqual(self.lic.grace_days_left(), 4)
+        self.assertIn("read-only grace, 4 days left",
+                      self.lic.header_line())
+
+    def test_expired_past_7d_activation_only(self):
+        self._save_expired_days_ago(8)
+        self.assertEqual(self.lic.state(), "expired")
+        self.assertFalse(self.lic.menu_allowed())
+        self.assertFalse(self.lic.read_only())
+        self.assertEqual(self.lic.grace_days_left(), 0)
+        self.assertIn("Expired 8 days ago", self.lic.header_line())
+
+    def test_days_left_header(self):
+        import time
+        from datetime import datetime, timezone
+        exp = time.time() + 19.5 * 86400
+        iso = datetime.fromtimestamp(exp, timezone.utc).strftime(
+            "%Y-%m-%dT%H:%M:%S.000Z")
+        self.lic.save({"key": "ILLU-TEST", "ip": "1.2.3.4",
+                       "status": "active", "expires_at": iso,
+                       "last_verified": time.time()})
+        self.assertEqual(self.lic.days_left(), 20)
+        self.assertIn("(Verified, 20 days left)", self.lic.header_line())
+        self.assertTrue(self.lic.mutations_allowed())
+
+    def test_menu_mutation_blocked_in_grace_view_allowed(self):
+        self._save_expired_days_ago(1)
+        with mock.patch.object(menu.lic, "LICENSE_FILE",
+                               self.lic.LICENSE_FILE), \
+             mock.patch.object(menu.lic, "CONF_DIR", self.tmp):
+            self.assertTrue(menu._ro_blocked())
+            # mutating flow returns without prompting
+            with mock.patch.object(menu, "ask",
+                                   side_effect=AssertionError("prompted")):
+                menu.create_flow()
+                menu.restore_flow()
+            # view flow still runs
+            with mock.patch.object(menu.db, "list_users", return_value=[]):
+                menu.list_flow()
+
+
+class PhaseAOpenVpnTest(unittest.TestCase):
+    def test_server_common_hardening(self):
+        cfg = protocols.openvpn_server_common(
+            "/etc/illumoria-manager/openvpn/pki", "/plugin.so",
+            "/etc/illumoria-manager/openvpn/tls-crypt.key")
+        for needle in ("dh none", "ecdh-curve prime256v1",
+                       "tls-crypt /etc/illumoria-manager/openvpn/tls-crypt.key",
+                       "data-ciphers AES-256-GCM:AES-128-GCM",
+                       "auth SHA256"):
+            self.assertIn(needle, cfg)
+        self.assertNotIn("dh.pem", cfg)
+
+    def test_single_ovpn_connection_blocks(self):
+        cfg = protocols.openvpn_client_config(
+            "bg.example.com", 1194, 7505, "CA-PEM\n", "TLS-KEY\n", "both")
+        self.assertEqual(cfg.count("<connection>"), 2)
+        self.assertLess(cfg.index("proto udp"), cfg.index("proto tcp-client"))
+        self.assertIn("remote bg.example.com 1194", cfg)
+        self.assertIn("remote bg.example.com 7505", cfg)
+        self.assertIn("data-ciphers AES-256-GCM:AES-128-GCM", cfg)
+        self.assertIn("auth SHA256", cfg)
+        self.assertIn("<tls-crypt>\nTLS-KEY\n</tls-crypt>", cfg)
+        self.assertIn("<ca>\nCA-PEM\n</ca>", cfg)
+        udp_only = protocols.openvpn_client_config(
+            "bg.example.com", 1194, 7505, "CA\n", "K\n", "udp")
+        self.assertEqual(udp_only.count("<connection>"), 1)
+        self.assertNotIn("tcp-client", udp_only)
+
+
+class PhaseABackupSystemUsersTest(unittest.TestCase):
+    def _etc(self, files):
+        d = tempfile.mkdtemp()
+        for name, text in files.items():
+            with open(os.path.join(d, name), "w") as f:
+                f.write(text)
+        return d
+
+    SRC = {
+        "passwd": "root:x:0:0:root:/root:/bin/bash\n"
+                  "alice:x:1001:1005::/home/alice:/usr/local/bin/illumoria-shell\n"
+                  "bob:x:1002:1002::/home/bob:/usr/local/bin/illumoria-shell\n"
+                  "carol:x:1003:1003::/home/carol:/bin/bash\n",
+        "shadow": "root:!:19000:0:99999:7:::\n"
+                  "alice:$6$hashA:19000:0:99999:7::21000:\n"
+                  "bob:$6$hashB:19000:0:99999:7::21000:\n"
+                  "carol:$6$hashC:19000:0:99999:7:::\n",
+        "group": "root:x:0:\nillumoria-users:x:1005:alice,bob\n",
+        "gshadow": "root:!::\nillumoria-users:!::alice,bob\n",
+    }
+
+    def test_collect_only_illumoria_users(self):
+        from app import backup
+        etc = self._etc(self.SRC)
+        entries = backup.collect_system_users(etc)
+        self.assertIn("alice", entries["passwd"])
+        self.assertIn("bob", entries["passwd"])   # supplementary member
+        self.assertNotIn("carol", entries["passwd"])
+        self.assertNotIn("root", entries["passwd"])
+        self.assertNotIn("hashC", entries["shadow"])
+        self.assertEqual(entries["group"].strip(),
+                         "illumoria-users:x:1005:alice,bob")
+
+    def test_backup_archive_600_and_restore_fresh(self):
+        import stat, tarfile
+        from app import backup
+        etc = self._etc(self.SRC)
+        conf = tempfile.mkdtemp()
+        with open(os.path.join(conf, "manager.db"), "w") as f:
+            f.write("db")
+        bdir = tempfile.mkdtemp()
+        path = backup.create_backup(backup_dir=bdir, etc=etc,
+                                    paths=[(conf, "etc/illumoria-manager")])
+        self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
+        with tarfile.open(path) as tar:
+            names = tar.getnames()
+        self.assertIn("system-users/passwd", names)
+        self.assertIn("system-users/shadow", names)
+        # fresh server: no illumoria group/users, uid 1001 taken by other
+        root = tempfile.mkdtemp()
+        retc = os.path.join(root, "etc")
+        os.makedirs(retc)
+        for name, text in {
+                "passwd": "root:x:0:0:root:/root:/bin/bash\n"
+                          "other:x:1001:1001::/home/other:/bin/bash\n",
+                "shadow": "root:!:19000:0:99999:7:::\n"
+                          "other:$6$hashO:19000:0:99999:7:::\n",
+                "group": "root:x:0:\nother:x:1001:\n",
+                "gshadow": "root:!::\n"}.items():
+            with open(os.path.join(retc, name), "w") as f:
+                f.write(text)
+        summary = backup.restore_backup(path, root=root)
+        self.assertEqual(sorted(summary["created"]), ["alice", "bob"])
+        passwd = open(os.path.join(retc, "passwd")).read()
+        shadow = open(os.path.join(retc, "shadow")).read()
+        group = open(os.path.join(retc, "group")).read()
+        self.assertIn("illumoria-users:x:1005:", group)
+        self.assertIn("hashA", shadow)
+        self.assertIn("hashO", shadow)          # existing user untouched
+        self.assertNotIn("carol", passwd)
+        alice = [l for l in passwd.splitlines()
+                 if l.startswith("alice:")][0].split(":")
+        self.assertNotEqual(alice[2], "1001")   # uid clash remapped
+        self.assertEqual(alice[3], "1005")      # primary gid = group
+
+    def test_restore_never_touches_system_accounts(self):
+        from app import backup
+        etc = self._etc({
+            "passwd": "root:x:0:0:root:/root:/bin/bash\n",
+            "shadow": "root:!:19000:0:99999:7:::\n",
+            "group": "root:x:0:\n", "gshadow": "root:!::\n"})
+        summary = backup.restore_system_users({
+            "group": "illumoria-users:x:1005:root,evil\n",
+            "passwd": "root:x:0:0:root:/root:/bin/bash\n"
+                      "evil:x:1009:1005::/home/evil:/bin/bash\n",
+            "shadow": "root:$6$pwned:19000:0:99999:7:::\n"
+                      "evil:$6$hashE:19000:0:99999:7:::\n",
+        }, etc=etc, make_homes=False)
+        self.assertEqual(summary["skipped"], ["root"])
+        self.assertEqual(summary["created"], ["evil"])
+        shadow = open(os.path.join(etc, "shadow")).read()
+        self.assertNotIn("pwned", shadow)
+        self.assertIn("root:!:", shadow)
+
+    def test_restore_rejects_unsafe_archive(self):
+        import io, tarfile
+        from app import backup
+        path = os.path.join(tempfile.mkdtemp(), "bad.tar.gz")
+        with tarfile.open(path, "w:gz") as tar:
+            data = b"pwned"
+            info = tarfile.TarInfo("etc/passwd")
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+        with self.assertRaises(ValueError):
+            backup.restore_backup(path, root=tempfile.mkdtemp())
