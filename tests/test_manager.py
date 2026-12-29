@@ -779,3 +779,48 @@ class PhaseBCTest(unittest.TestCase):
         for lang in ("en", "my", "th"):
             self.assertIn("Illumoria", webpanel.page(lang, "light", "x"))
         self.assertIn("not compatible", webpanel.I18N["en"]["note"])
+
+class TestWsProxyV1(unittest.TestCase):
+    def _mod(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "ws_proxy", os.path.join(ROOT, "servers", "ws_proxy.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    def test_header_target_parse(self):
+        m = self._mod()
+        self.assertEqual(m.parse_target_port(b"GET / HTTP/1.1\r\nHost: x"), 22)
+        self.assertEqual(m.parse_target_port(
+            b"GET / HTTP/1.1\r\nx-illumoria-port: 7505"), 7505)
+        self.assertEqual(m.parse_target_port(
+            b"GET / HTTP/1.1\r\nX-Channel404-Port: 1194"), 1194)
+        with self.assertRaises(ValueError):
+            m.parse_target_port(b"GET / HTTP/1.1\r\nx-illumoria-port: 443")
+        with self.assertRaises(ValueError):
+            m.parse_target_port(b"GET / HTTP/1.1\r\nx-illumoria-port: abc")
+        m.LEGACY = True
+        self.assertEqual(m.parse_target_port(
+            b"GET / HTTP/1.1\r\nx-illumoria-port: 7505"), 22)
+
+    def test_menu_opts_v1_custom_ports(self):
+        it = iter(["1", "1", "8080,8888"])
+        def fake_ask(label, default=""):
+            v = next(it, "")
+            return v if v else default
+        with mock.patch.object(menu, "ask", side_effect=fake_ask), \
+             mock.patch.object(protocols, "port_holder", return_value=None):
+            opts = menu._install_opts("ws-proxy")
+        self.assertEqual(opts, {"mode": "ws", "version": "v1",
+                                "ports": [8080, 8888]})
+
+    def test_menu_opts_busy_port_cancels(self):
+        it = iter(["1", "1", "80"])
+        def fake_ask(label, default=""):
+            v = next(it, "")
+            return v if v else default
+        with mock.patch.object(menu, "ask", side_effect=fake_ask), \
+             mock.patch.object(protocols, "port_holder",
+                               return_value="nginx"):
+            self.assertIsNone(menu._install_opts("ws-proxy"))

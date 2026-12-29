@@ -51,7 +51,7 @@ Menu → Protocol & Panel Management မှာ တစ်ခုချင်း In
 | UDP Custom Relay | 36712/udp | ကိုယ်ပိုင် ILLU-UDP1 auth protocol (`ILLU-UDP1 <user> <pass>`) — ePro UDP Custom နဲ့ မကိုက်ဘူး (အောက်ကြည့်) |
 | SSL Tunnel | 444/tcp | stunnel TLS → SSH 22, Let's Encrypt cert (auto-renew) |
 | DNSTT SlowDNS | 53/udp | source build (bamsoftware/dnstt), NS `dns.bgtest.illumoria.my.id`, pubkey menu Info မှာ ပြတယ် |
-| Websockets Proxy | 80/tcp + 8443/tcp (WSS) | ကိုယ်ပိုင် WS→SSH proxy, framed + plain payload နှစ်မျိုးလုံး, WSS Let's Encrypt cert။ Install ချိန် mode ရွေးရ: WS 80 only / WSS 8443 only / Both (default) |
+| Websockets Proxy | custom port(s) + 8443/tcp (WSS) | illumoria-proxy-v1: `x-illumoria-port` header နဲ့ local target ရွေးရ (default SSH 22, OpenVPN TCP အတွက် header ထည့်), allowlist target ပဲ, TCP_NODELAY/64KiB/5s dial, listen port အများကြီး ရွေးရ။ legacy version လည်း ရွေးရ |
 | Nginx Proxy | 8880/tcp | WebSocket upgrade ကို WS proxy :80 ဆီ reverse proxy + dynamic `/<port>/` forward (allowlist) + gRPC support |
 | OpenVPN | 1194/udp + 7505/tcp | PAM username/password auth (managed account ပဲ), client file `/etc/illumoria-manager/openvpn/client-udp.ovpn` / `client-tcp.ovpn`, NAT အပါ။ Install ချိန် UDP only / TCP only / Both (default) ရွေးရ |
 | X-UI Panel | random port | official alireza0/x-ui release tarball (install script မသုံး), credential `/etc/illumoria-manager/x-ui-panel.env` (root only) |
@@ -226,3 +226,36 @@ Port ကွာတဲ့နေရာပဲ ညှိထားတယ်: Nginx 888
 - **Tests** — `python3 -m unittest discover -s tests` (14 tests: OS detection, dry-run, menu cancel-safety, markers, DNAT ranges, nginx config, shared password hash, banner)
 
 လုပ်မရတာတွေ (impossible): UDP Custom/ZiVPN/HCR/DTunnel official app exact compat (closed protocol, spec မရှိ), falconproxy version အတိအကျ, သူများ domain အောက် CloudFlare free subdomain, SSH upload per-user quota အတိအကျ — အသေးစိတ် internal audit မှာ။
+
+## Phase A (OpenVPN hardening + license grace + system-user backup)
+
+- **OpenVPN**: tls-crypt static key (control channel encrypted), `data-ciphers AES-256-GCM:AES-128-GCM`, `auth SHA256`, `dh none` + `ecdh-curve prime256v1`. Client file တစ်ခုတည်း `/etc/illumoria-manager/openvpn/client.ovpn` — UDP + TCP `<connection>` block နှစ်ခု (UDP အရင်၊ TCP fallback)၊ CA + tls-crypt key embedded မို့ file က secret ဖြစ်တယ် (600၊ သူများကို မမျှပါနဲ့)။ Legacy `client-udp.ovpn` / `client-tcp.ovpn` လည်း ထုတ်ပေးတယ်။ ⚠️ tls-crypt ပြောင်းပြီးရင် client file အဟောင်းတွေ အလုပ်မလုပ်တော့ဘူး — `client.ovpn` အသစ် ပြန်ပေးရမယ်။
+- **License header**: `License Expiry : YYYY-MM-DD (Verified, N days left)` — ကျန်ရက် ပြတယ်။
+- **Expiry + 7 ရက် read-only grace**: license ကုန်ပြီး ၇ ရက်အတွင်း menu ဖွင့်လို့ရတယ်၊ view/list/config/status ပဲ ရတယ်၊ create/delete/renew/install/restore စတဲ့ mutation အကုန် ပိတ်တယ် (CLI လည်း အတူတူ)။ Client တွေ ဆက် run နေတယ်။ Main menu မှာ `L` နှိပ်ပြီး key အသစ် activate လုပ်လို့ရတယ်။ ၇ ရက် ကျော်ရင် activation only (view လည်း ပိတ်)၊ `--cron-check` / auto-backup ကတော့ အမြဲ run တယ်။
+- **Backup/Restore system users**: backup archive (600) ထဲမှာ DB/config အပြင် `illumoria-users` group နဲ့ member တွေရဲ့ passwd/shadow/group/gshadow entry တွေ (`system-users/`) ပါတယ်။ Restore က merge ပုံစံ — system account (uid < 1000) ကို ဘယ်တော့မှ မထိဘူး၊ user အသစ်ဆို uid/gid clash ရှိရင် free id ပြန်ပေးတယ်၊ ရှိပြီးသား user ဆို password hash/expiry ပဲ refresh လုပ်တယ်။ Server အသစ်မှာ restore လုပ်ရင် account တွေ password အဟောင်းနဲ့ ပြန်ရတယ်။
+
+
+## WebSockets Proxy v1 (illumoria-proxy-v1)
+
+Protocol Manager → [9] Install Websockets Proxy မှာ version ရွေးပါ:
+**illumoria-proxy-v1** (အသစ်) သို့မဟုတ် legacy။ v1 မှာ listen port ကို
+ကိုယ်ကြိုက် ရွေးနိုင်တယ် (ဥပမာ `80` သို့မဟုတ် `80,8080` — port ပြည့်နေရင်
+ဘယ် service သုံးနေလဲ ပြပြီး ရပ်တယ်)။
+
+- Header `x-illumoria-port: <port>` က connection တစ်ခုချင်းအတွက် local
+  target port ကို ရွေးပေးတယ်။ Header မပါရင် SSH (22)။
+  `x-channel404-port` header ကိုလည်း payload compatibility အတွက် လက်ခံတယ်။
+- Target က allowlist ပဲ ရတယ် (default 22/2222/444/1194/7505/8080 +
+  configured SSL/OpenVPN-TCP port) — localhost port အကုန် ဖွင့်ပေးတဲ့
+  open relay မဟုတ်ဘူး။ Allowlist ပြောင်းချင် `config.json` မှာ
+  `ws_target_ports` ထည့်ပြီး reinstall လုပ်ပါ။
+- TCP_NODELAY, 64 KiB buffer, 5s dial timeout။
+
+Payload (SSH):
+```
+GET / HTTP/1.1[crlf]Host: <host>[crlf]Upgrade: websocket[crlf][crlf]
+```
+Payload (OpenVPN TCP — ကိုယ့် OpenVPN TCP port အမှန် ထည့်ပါ၊ default 7505):
+```
+GET / HTTP/1.1[crlf]Host: <host>[crlf]Upgrade: websocket[crlf]x-illumoria-port: 7505[crlf][crlf]
+```

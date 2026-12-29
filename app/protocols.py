@@ -199,6 +199,49 @@ def ws_port():
 def wss_port():
     return _port_marker("ws-proxy/wss-port", 8443)
 
+def ws_version(base=None):
+    """v1 (illumoria-proxy-v1, header target port) | legacy (SSH only)."""
+    if base is not None:
+        try:
+            v = open(os.path.join(
+                base, "ws-proxy/version")).read().strip() or "legacy"
+        except Exception:
+            v = "legacy"
+    else:
+        v = _read_marker("ws-proxy/version", "legacy")
+    return v if v in ("v1", "legacy") else "legacy"
+
+def ws_ports(base=None):
+    """Listen ports for WS (plain). v1 may listen on several."""
+    raw = _read_marker("ws-proxy/ports", "") if base is None else None
+    if base is not None:
+        try:
+            raw = open(os.path.join(base, "ws-proxy/ports")).read().strip()
+        except Exception:
+            raw = ""
+    ports = []
+    for x in (raw or "").split(","):
+        x = x.strip()
+        if x.isdigit() and 1 <= int(x) <= 65535 and int(x) not in ports:
+            ports.append(int(x))
+    return ports or [ws_port()]
+
+WS_TARGET_DEFAULT = [22, 2222, 444, 1194, 7505, 8080]
+
+def ws_target_ports():
+    """Allowlist for x-illumoria-port header. Config key ws_target_ports
+    in config.json overrides; defaults cover SSH/SSL/OpenVPN/DT ports,
+    with actual configured SSL/OpenVPN-TCP ports always included."""
+    try:
+        import json
+        ports = json.load(open(BASE + "/config.json")).get("ws_target_ports")
+        clean = sorted({int(x) for x in ports if 1 <= int(x) <= 65535})
+        if clean:
+            return clean
+    except Exception:
+        pass
+    return sorted(set(WS_TARGET_DEFAULT) | {ssl_port(), openvpn_tcp_port()})
+
 def nginx_port():
     return _port_marker("nginx/port", 8880)
 
@@ -537,7 +580,10 @@ def installed(name):
 def _dynamic_ports(name, pdisp):
     return {
         "ssl-tunnel": "%d/tcp" % ssl_port(),
-        "ws-proxy": "%d,%d/tcp" % (ws_port(), wss_port()),
+        "ws-proxy": ",".join(str(x) for x in
+                             (ws_ports() if ws_mode() in ("ws", "both") else [])
+                             + ([wss_port()] if ws_mode() in ("wss", "both")
+                                else [])) + "/tcp",
         "nginx": "%d/tcp" % nginx_port(),
         "hcr": "%d/tcp" % hcr_port(),
         "psiphon": psiphon_ports_display(),
@@ -586,7 +632,7 @@ def _verify_targets(name):
     if name == "ws-proxy":
         mode, out = ws_mode(), []
         if mode in ("ws", "both"):
-            out.append(("illumoria-ws-proxy", ws_port(), "tcp"))
+            out += [("illumoria-ws-proxy", p, "tcp") for p in ws_ports()]
         if mode in ("wss", "both"):
             out.append(("illumoria-wss-proxy", wss_port(), "tcp"))
         return out
@@ -954,33 +1000,66 @@ def dnstt_pubkey():
     return open(p).read().strip() if os.path.exists(p) else None
 
 # --------------------------------------------------------------- ws proxy
-def install_ws_proxy(mode="both", ws_port_=None, wss_port_=None):
-    """single-screen version/mode select, own implementation: WS 80 plain,
-    WSS 8443 TLS, or both (default)."""
+def install_ws_proxy(mode="both", ws_port_=None, wss_port_=None,
+                     version="v1", ports=None):
+    """Websockets Proxy select version: illumoria-proxy-v1 (custom listen
+    port(s), x-illumoria-port header target, allowlist) or legacy
+    (WS/WSS -> SSH 22 only). mode ws|wss|both for TLS listener."""
     if mode not in ("ws", "wss", "both"):
         raise ValueError("ws mode must be ws|wss|both")
+    if version not in ("v1", "legacy"):
+        raise ValueError("ws version must be v1|legacy")
     cert, key = tls_cert("ws-proxy")
-    wp = _check_port(ws_port_ or ws_port(), "WS port")
+    listen = []
+    for x in (ports or ([ws_port_] if ws_port_ else ws_ports())):
+        x = _check_port(x, "WS port")
+        if x not in listen:
+            listen.append(x)
     sp = _check_port(wss_port_ or wss_port(), "WSS port")
-    _write_marker("ws-proxy/ws-port", str(wp))
+    # Busy-port preflight: never take a port held by another service
+    # (own python ws-proxy being reinstalled is fine).
+    wanted = (listen if mode in ("ws", "both") else []) + \
+        ([sp] if mode in ("wss", "both") else [])
+    for x in wanted:
+        holder = port_holder(x, "tcp")
+        if holder and holder not in ("python3", "python"):
+            raise RuntimeError(
+                "FAILED: port %d/tcp is already used by %s — choose "
+                "another listen port. Nothing changed." % (x, holder))
+    allow = ",".join(str(x) for x in ws_target_ports())
+    _write_marker("ws-proxy/version", version)
+    _write_marker("ws-proxy/ports", ",".join(str(x) for x in listen))
+    _write_marker("ws-proxy/ws-port", str(listen[0]))
     _write_marker("ws-proxy/wss-port", str(sp))
+    legacy_flag = " --legacy" if version == "legacy" else ""
     if mode in ("ws", "both"):
-        unit("illumoria-ws-proxy", "Illumoria WebSocket proxy (WS)",
-             "/usr/bin/python3 %s/servers/ws_proxy.py %d" % (OPT, wp))
+        unit("illumoria-ws-proxy",
+             "Illumoria WebSockets Proxy v1 (WS)" if version == "v1"
+             else "Illumoria WebSocket proxy (WS legacy)",
+             "/usr/bin/python3 %s/servers/ws_proxy.py --ports %s "
+             "--allow %s%s" % (OPT, ",".join(str(x) for x in listen),
+                               allow, legacy_flag))
     else:
         remove_unit("illumoria-ws-proxy")
     if mode in ("wss", "both"):
-        unit("illumoria-wss-proxy", "Illumoria WebSocket proxy (WSS)",
-             "/usr/bin/python3 %s/servers/ws_proxy.py %d %s %s" % (OPT, sp, cert, key))
+        unit("illumoria-wss-proxy", "Illumoria WebSockets Proxy (WSS)",
+             "/usr/bin/python3 %s/servers/ws_proxy.py --ports %d "
+             "--allow %s%s --cert %s --key %s"
+             % (OPT, sp, allow, legacy_flag, cert, key))
     else:
         remove_unit("illumoria-wss-proxy")
     _write_marker("ws-proxy/mode", mode)
     cert_s = "Let's Encrypt" if le_cert() else "self-signed"
-    what = {"ws": "WS proxy on %d/tcp" % wp,
-            "wss": "WSS proxy on %d/tcp (%s)" % (sp, cert_s),
-            "both": "WS proxy on %d/tcp, WSS on %d/tcp (%s)"
-                    % (wp, sp, cert_s)}[mode]
-    return what + " -> SSH 22"
+    parts = []
+    if mode in ("ws", "both"):
+        parts.append("WS proxy on %s/tcp" % ",".join(str(x) for x in listen))
+    if mode in ("wss", "both"):
+        parts.append("WSS on %d/tcp (%s)" % (sp, cert_s))
+    if version == "v1":
+        return ("illumoria-proxy-v1: " + ", ".join(parts) +
+                " -> header x-illumoria-port target (default SSH 22; "
+                "allowlist %s; x-channel404-port also accepted)" % allow)
+    return ", ".join(parts) + " -> SSH 22 (legacy)"
 
 def uninstall_ws_proxy():
     remove_unit("illumoria-ws-proxy")
@@ -1831,8 +1910,24 @@ def info(name):
                      "to 8.8.8.8 — use a DoH resolver (e.g. Google DoH) "
                      "in the client app.")
     if name == "ws-proxy":
-        lines.append("Mode: %s (ws=%d only, wss=%d only, both)"
-                     % (ws_mode(), ws_port(), wss_port()))
+        lines.append("Version: %s (illumoria-proxy-v1 = header target "
+                     "port; legacy = SSH only)"
+                     % ("illumoria-proxy-v1" if ws_version() == "v1"
+                        else "legacy"))
+        lines.append("Mode: %s (ws ports=%s, wss=%d)"
+                     % (ws_mode(),
+                        ",".join(str(x) for x in ws_ports()), wss_port()))
+        if ws_version() == "v1":
+            lines.append("Target header: x-illumoria-port: <port> "
+                         "(x-channel404-port also accepted); default SSH 22")
+            lines.append("Allowlist targets: %s (edit ws_target_ports in "
+                         "%s/config.json, then reinstall)"
+                         % (",".join(str(x) for x in ws_target_ports()), BASE))
+            lines.append("Payload (SSH): GET / HTTP/1.1[crlf]Host: %s"
+                         "[crlf]Upgrade: websocket[crlf][crlf]" % DOMAIN)
+            lines.append("Payload (OpenVPN TCP): GET / HTTP/1.1[crlf]Host: %s"
+                         "[crlf]Upgrade: websocket[crlf]x-illumoria-port: %d"
+                         "[crlf][crlf]" % (DOMAIN, openvpn_tcp_port()))
     if name == "openvpn":
         lines.append("Mode: %s (udp=%d, tcp=%d, both)"
                      % (openvpn_mode(), openvpn_udp_port(), openvpn_tcp_port()))

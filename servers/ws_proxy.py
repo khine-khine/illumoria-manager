@@ -1,16 +1,48 @@
 #!/usr/bin/env python3
-"""Illumoria WebSocket -> SSH proxy (own implementation).
+"""Illumoria WebSockets Proxy v1 (own implementation).
 
-Accepts HTTP Upgrade (WebSocket) or plain HTTP payload requests on a TCP
-port, replies 101, then relays the stream to local SSH (127.0.0.1:22).
-After the upgrade it auto-detects whether the client speaks real
-WebSocket frames (binary, masked) or a plain raw stream (payload style
-used by some injector apps) and relays accordingly.
-Usage: ws_proxy.py PORT [CERT KEY]   (CERT+KEY => WSS/TLS)
+Accepts HTTP Upgrade (WebSocket) or plain HTTP payload requests, replies
+101, then relays to a local target. Header x-illumoria-port chooses the
+target port per connection (x-channel404-port also accepted for payload
+compatibility); default SSH 22. Targets are allowlist-only (no open relay
+to arbitrary localhost ports). TCP_NODELAY, 64 KiB buffers, 5s dial timeout.
+Usage: ws_proxy.py PORT [CERT KEY]                 (legacy single port)
+       ws_proxy.py --ports 80,8080 --allow 22,1194 [--cert C --key K]
+       ws_proxy.py --legacy PORT [CERT KEY]        (header ignored, SSH only)
 """
-import socket, ssl, struct, sys, threading
+import select, socket, ssl, struct, sys, threading
 
-TARGET = ("127.0.0.1", 22)
+DEFAULT_TARGET_PORT = 22
+DEFAULT_ALLOW = {22, 2222, 444, 1194, 7505, 8080}
+ALLOW_PORTS = set(DEFAULT_ALLOW)
+LEGACY = False
+BUF = 65536
+DIAL_TIMEOUT = 5
+
+def _nodelay(sock):
+    try:
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    except OSError:
+        pass
+
+def parse_target_port(head):
+    """x-illumoria-port / x-channel404-port header -> int, default 22.
+    Raises ValueError on malformed or non-allowlisted port."""
+    value = None
+    for line in head.split(b"\r\n")[1:]:
+        low = line.lower()
+        if low.startswith(b"x-illumoria-port:") or \
+                low.startswith(b"x-channel404-port:"):
+            value = line.split(b":", 1)[1].strip()
+    if value is None or LEGACY:
+        return DEFAULT_TARGET_PORT
+    try:
+        port = int(value)
+    except ValueError:
+        raise ValueError("bad target port header")
+    if port not in ALLOW_PORTS:
+        raise ValueError("target port not allowlisted: %d" % port)
+    return port
 
 def recv_exact(sock, n):
     buf = b""
@@ -48,13 +80,13 @@ def ws_send_frame(sock, payload):
         header += bytes([127]) + struct.pack(">Q", n)
     sock.sendall(header + payload)
 
-def relay_plain(client, upstream, first=b""):
+def relay_plain(client, upstream, first=b"", upstream_first=b""):
     def pump(src, dst, initial=b""):
         try:
             if initial:
                 dst.sendall(initial)
             while True:
-                data = src.recv(65536)
+                data = src.recv(BUF)
                 if not data:
                     break
                 dst.sendall(data)
@@ -65,7 +97,7 @@ def relay_plain(client, upstream, first=b""):
                 dst.shutdown(socket.SHUT_RDWR)
             except OSError:
                 pass
-    t = threading.Thread(target=pump, args=(upstream, client), daemon=True)
+    t = threading.Thread(target=pump, args=(upstream, client, upstream_first), daemon=True)
     t.start()
     pump(client, upstream, first)
 
@@ -73,7 +105,7 @@ def relay_ws(client, upstream):
     def up_to_client():
         try:
             while True:
-                data = upstream.recv(65536)
+                data = upstream.recv(BUF)
                 if not data:
                     break
                 ws_send_frame(client, data)
@@ -133,6 +165,16 @@ def handle(client):
                 return
             request += chunk
         head, _, rest = request.partition(b"\r\n\r\n")
+        try:
+            target_port = parse_target_port(head)
+        except ValueError:
+            client.sendall(b"HTTP/1.1 403 Forbidden\r\n"
+                           b"Content-Length: 0\r\n\r\n")
+            return
+        _nodelay(client)
+        upstream = socket.create_connection(
+            ("127.0.0.1", target_port), timeout=DIAL_TIMEOUT)
+        _nodelay(upstream)
         # Extract Sec-WebSocket-Key for a correct 101 response when present.
         key = None
         for line in head.split(b"\r\n")[1:]:
@@ -149,7 +191,6 @@ def handle(client):
             resp = (b"HTTP/1.1 101 Switching Protocols\r\n"
                     b"Upgrade: websocket\r\nConnection: Upgrade\r\n\r\n")
         client.sendall(resp)
-        upstream = socket.create_connection(TARGET, timeout=10)
         client.settimeout(None)
         if rest:
             # Bytes already after headers: framed or plain?
@@ -161,14 +202,24 @@ def handle(client):
                 # leftover as plain.
                 relay_plain(client, upstream, rest)
             return
-        # Peek first byte to decide framed vs plain. If the client waits
-        # for the SSH banner first, fall back to plain after 3s.
-        client.settimeout(3)
+        # Decide framed vs plain without delaying the banner: whichever
+        # side speaks first wins (framed clients send a frame; payload
+        # clients wait for the SSH/OpenVPN banner). 3s silence -> plain.
         try:
-            first = client.recv(1)
-        except (socket.timeout, TimeoutError, ssl.SSLError):
-            first = b""
-        client.settimeout(None)
+            ready, _, _ = select.select([client, upstream], [], [], 3)
+        except (OSError, ValueError):
+            ready = []
+        if upstream in ready and client not in ready:
+            relay_plain(client, upstream, upstream_first=upstream.recv(BUF))
+            return
+        first = b""
+        if client in ready:
+            client.settimeout(3)
+            try:
+                first = client.recv(1)
+            except (socket.timeout, TimeoutError, ssl.SSLError):
+                first = b""
+            client.settimeout(None)
         client = Buffered(client, first)
         if first in (b"\x82", b"\x81", b"\x80"):
             relay_ws(client, upstream)
@@ -182,17 +233,14 @@ def handle(client):
         except OSError:
             pass
 
-def main():
-    port = int(sys.argv[1])
-    ctx = None
-    if len(sys.argv) >= 4:
-        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        ctx.load_cert_chain(sys.argv[2], sys.argv[3])
+def _serve(port, ctx):
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     srv.bind(("0.0.0.0", port))
     srv.listen(200)
-    print("illumoria ws-proxy listening on %d tls=%s" % (port, bool(ctx)), flush=True)
+    print("illumoria ws-proxy v1 listening on %d tls=%s allow=%s legacy=%s"
+          % (port, bool(ctx), ",".join(str(p) for p in sorted(ALLOW_PORTS)),
+             LEGACY), flush=True)
     while True:
         conn, _ = srv.accept()
         if ctx:
@@ -202,6 +250,42 @@ def main():
                 conn.close()
                 continue
         threading.Thread(target=handle, args=(conn,), daemon=True).start()
+
+def main(argv=None):
+    global ALLOW_PORTS, LEGACY
+    args = list(sys.argv[1:] if argv is None else argv)
+    ports, cert, key = [], None, None
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "--ports":
+            ports = [int(x) for x in args[i + 1].split(",") if x.strip()]
+            i += 2
+        elif a == "--allow":
+            ALLOW_PORTS = {int(x) for x in args[i + 1].split(",") if x.strip()}
+            i += 2
+        elif a == "--cert":
+            cert = args[i + 1]; i += 2
+        elif a == "--key":
+            key = args[i + 1]; i += 2
+        elif a == "--legacy":
+            LEGACY = True; i += 1
+        elif a.isdigit():
+            ports.append(int(a)); i += 1
+        else:  # legacy positional CERT KEY
+            cert, key = a, args[i + 1]; i += 2
+    if not ports:
+        raise SystemExit("usage: ws_proxy.py --ports 80[,8080] [--allow 22,1194]")
+    ctx = None
+    if cert and key:
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(cert, key)
+    threads = [threading.Thread(target=_serve, args=(p, ctx), daemon=True)
+               for p in ports]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
 
 if __name__ == "__main__":
     main()

@@ -165,11 +165,23 @@ def client_config(username, password=None, save=True, status_rows=None,
     if up("ssl-tunnel", protocols.ssl_port()):
         lines.append(" SSH + SSL   : %s port %d, SNI %s"
                      % (domain, protocols.ssl_port(), domain))
-    if up("ws-proxy", protocols.ws_port()):
+    ws_live = [x for x in protocols.ws_ports(base)
+               if up("ws-proxy", x)]
+    if ws_live:
         lines += [
-            " SSH + WS    : %s port %d, payload:" % (domain, protocols.ws_port()),
+            " SSH + WS    : %s port %s, payload:" % (
+                domain, ",".join(str(x) for x in ws_live)),
             "   GET / HTTP/1.1[crlf]Host: %s[crlf]Upgrade: websocket[crlf][crlf]" % domain,
         ]
+        if protocols.ws_version(base) == "v1":
+            lines += [
+                " OpenVPN+WS  : same WS port, payload:",
+                "   GET / HTTP/1.1[crlf]Host: %s[crlf]Upgrade: websocket"
+                "[crlf]x-illumoria-port: %d[crlf][crlf]"
+                % (domain, protocols.openvpn_tcp_port()),
+                "   (x-illumoria-port chooses local target; default SSH 22;"
+                " x-channel404-port also accepted)",
+            ]
     if up("ws-proxy", protocols.wss_port()):
         lines.append(" SSH + WSS   : %s port %d (TLS), SNI %s"
                      % (domain, protocols.wss_port(), domain))

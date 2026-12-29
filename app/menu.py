@@ -730,26 +730,57 @@ def _install_opts(name):
     """single-screen install prompts. Returns opts dict, or None to cancel.
     Blank = labelled default, 0 = cancel."""
     if name == "ws-proxy":
-        print("Select Websockets Proxy version/mode (own implementation):")
+        print("Select Websockets Proxy version (own implementation):")
+        print(item(1, "illumoria-proxy-v1 (header target port, custom listen port(s))"))
+        print(item(2, "legacy (WS/WSS -> SSH 22 only)"))
+        print(item(0, "Cancel"))
+        vsel = ask("Enter version number", "1")
+        if vsel == "0":
+            return None
+        if vsel not in ("1", "2"):
+            print(c("red", "Invalid option")); return None
+        version = "v1" if vsel == "1" else "legacy"
+        print("Select mode:")
         print(item(1, "WS only"))
         print(item(2, "WSS only (TLS)"))
         print(item(3, "Both WS + WSS"))
         print(item(0, "Cancel"))
-        sel = ask("Enter version/mode number", "3")
+        sel = ask("Enter mode number", "3")
         modes = {"1": "ws", "2": "wss", "3": "both"}
         if sel == "0":
             return None
         if sel not in modes:
             print(c("red", "Invalid option")); return None
-        opts = {"mode": modes[sel]}
+        opts = {"mode": modes[sel], "version": version}
         if modes[sel] in ("ws", "both"):
-            p = _ask_port("Enter WS port", protocols.ws_port())
-            if p is None:
+            default = ",".join(str(x) for x in protocols.ws_ports())
+            raw = ask("Enter WS listen port(s), comma-separated "
+                      "(0 to cancel)", default)
+            if raw == "0":
                 return None
-            opts["ws_port_"] = p
+            ports = []
+            for x in raw.split(","):
+                x = x.strip()
+                if not x.isdigit() or not (1 <= int(x) <= 65535):
+                    print(c("red", "Invalid port: " + x)); return None
+                if int(x) not in ports:
+                    ports.append(int(x))
+            for x in ports:
+                holder = protocols.port_holder(x, "tcp")
+                if holder and holder not in ("python3", "python"):
+                    print(c("red", "❌ Port %d/tcp is already used by %s "
+                            "— choose another port." % (x, holder)))
+                    return None
+                print(c("green", "✅ Port %d is free to use." % x))
+            opts["ports"] = ports
         if modes[sel] in ("wss", "both"):
             p = _ask_port("Enter WSS port", protocols.wss_port())
             if p is None:
+                return None
+            holder = protocols.port_holder(p, "tcp")
+            if holder and holder not in ("python3", "python"):
+                print(c("red", "❌ Port %d/tcp is already used by %s "
+                        "— choose another port." % (p, holder)))
                 return None
             opts["wss_port_"] = p
         return opts
