@@ -35,14 +35,15 @@ PROTOCOLS = [
     ("ssl-tunnel", "SSL Tunnel (Port 444)", "444/tcp", 444, "tcp", "illumoria-ssl-tunnel"),
     ("dnstt", "DNSTT SlowDNS (Port 53)", "53/udp", 53, "udp", "illumoria-dnstt"),
     ("ws-proxy", "Websockets Proxy (80 + WSS 8443)", "80,8443/tcp", 80, "tcp", "illumoria-ws-proxy"),
-    ("nginx", "Nginx Proxy (8880)", "8880/tcp", 8880, "tcp", "nginx"),
+    ("nginx", "Nginx Proxy (80/443)", "80,443/tcp", 80, "tcp", "nginx"),
     ("zivpn", "ZiVPN (UDP 5667)", "5667/udp", 5667, "udp", "illumoria-zivpn"),
-    ("hcr", "HCR Server (Port 8445)", "8445/tcp", 8445, "tcp", "illumoria-hcr"),
+    ("hcr", "HCR Server (Port 8080)", "8080/tcp", 8080, "tcp", "illumoria-hcr"),
     ("psiphon", "Psiphon Server", "8444/tcp", 8444, "tcp", "illumoria-psiphon"),
-    ("openvpn", "OpenVPN Server (UDP 1194 + TCP 7505)", "1194/udp,7505/tcp", 1194, "udp", "illumoria-openvpn-udp"),
+    ("openvpn", "OpenVPN Server (UDP 1194)", "1194/udp", 1194, "udp", "illumoria-openvpn-udp"),
     ("x-ui", "X-UI Panel", "random/tcp", None, "tcp", "x-ui"),
     ("3x-ui", "3X-UI Panel", "random/tcp", None, "tcp", "x-ui"),
     ("dt-proxy", "DT Proxy (Port 8080)", "8080/tcp", 8080, "tcp", "illumoria-dt-proxy"),
+    ("ovpn-payload", "OpenVPN Payload Proxy (Port 2053)", "2053/tcp", 2053, "tcp", "illumoria-ovpn-payload"),
 ]
 PLACEHOLDERS = set()
 PANELS = ("x-ui", "3x-ui")
@@ -176,13 +177,16 @@ def ws_mode():
     return m if m in ("ws", "wss", "both") else "both"
 
 def openvpn_mode():
-    """udp | tcp | both (default both)."""
-    m = _read_marker("openvpn/mode", "both")
-    return m if m in ("udp", "tcp", "both") else "both"
+    """udp | tcp | both (default udp only, Channel404 parity; an
+    existing install's mode marker is always respected, and TCP/Both
+    remain selectable at install)."""
+    m = _read_marker("openvpn/mode", "udp")
+    return m if m in ("udp", "tcp", "both") else "udp"
 
 def hcr_tls():
-    """True unless HCR was installed with TLS off."""
-    return _read_marker("hcr/mode", "tls") != "plain"
+    """True only if HCR was installed with TLS on (default OFF,
+    Channel404 parity; existing mode marker respected)."""
+    return _read_marker("hcr/mode", "plain") == "tls"
 
 # ------------------------------------------- configurable ports (gap audit)
 def _port_marker(relpath, default):
@@ -191,6 +195,16 @@ def _port_marker(relpath, default):
         return p if 1 <= p <= 65535 else default
     except (TypeError, ValueError):
         return default
+
+def _marker_port_or_none(relpath):
+    """Marker port if a valid marker file exists, else None (lets
+    defaults change without moving existing installs)."""
+    raw = _read_marker(relpath)
+    try:
+        p = int(raw)
+        return p if 1 <= p <= 65535 else None
+    except (TypeError, ValueError):
+        return None
 
 def ssl_port():
     return _port_marker("ssl-tunnel/port", 444)
@@ -201,17 +215,35 @@ def ws_port():
 def wss_port():
     return _port_marker("ws-proxy/wss-port", 8443)
 
+# WS version display names (Channel404 parity): internal token "v1"
+# is shown as v1.2-RustFast and is the default; "legacy" = SSH only.
+# (Own Python implementation — the name is a version label, not a
+# claim about the implementation language.)
+WS_VERSION_LABELS = {"v1": "v1.2-RustFast", "legacy": "legacy"}
+WS_DEFAULT_VERSION = "v1"
+_WS_VERSION_ALIASES = {"v1": "v1", "v1.2-rustfast": "v1",
+                       "rustfast": "v1", "legacy": "legacy"}
+
+def _ws_version_token(value):
+    return _WS_VERSION_ALIASES.get(str(value or "").strip().lower())
+
 def ws_version(base=None):
-    """v1 (illumoria-proxy-v1, header target port) | legacy (SSH only)."""
+    """v1 (v1.2-RustFast, header target port; default) | legacy."""
     if base is not None:
         try:
             v = open(os.path.join(
-                base, "ws-proxy/version")).read().strip() or "legacy"
+                base, "ws-proxy/version")).read().strip()
         except Exception:
-            v = "legacy"
+            v = ""
     else:
-        v = _read_marker("ws-proxy/version", "legacy")
-    return v if v in ("v1", "legacy") else "legacy"
+        v = _read_marker("ws-proxy/version", "")
+    return _ws_version_token(v) or WS_DEFAULT_VERSION
+
+def ws_version_label(version=None):
+    """Display name for a WS version token (default: installed)."""
+    token = _ws_version_token(version) if version else ws_version()
+    return WS_VERSION_LABELS.get(token or WS_DEFAULT_VERSION,
+                                 WS_VERSION_LABELS[WS_DEFAULT_VERSION])
 
 def ws_ports(base=None):
     """Listen ports for WS (plain). v1 may listen on several."""
@@ -244,14 +276,77 @@ def ws_target_ports():
         pass
     return sorted(set(WS_TARGET_DEFAULT) | {ssl_port(), openvpn_tcp_port()})
 
+NGINX_CONF_PATHS = ("/etc/nginx/conf.d/illumoria.conf",
+                    "/etc/nginx/sites-available/illumoria")
+
+def _nginx_conf_listen_ports():
+    """(http_ports, ssl_ports) parsed from our installed nginx conf,
+    ([], []) if none — keeps pre-80/443 installs (e.g. 8880, or
+    8880+8881 TLS) reporting/verifying their real ports."""
+    for path in NGINX_CONF_PATHS:
+        try:
+            conf = open(path).read()
+        except Exception:
+            continue
+        http, ssl = [], []
+        for m in re.finditer(r"^\s*listen\s+(?:\[::\]:)?(\d+)([^;]*);",
+                             conf, re.M):
+            (ssl if "ssl" in m.group(2) else http).append(int(m.group(1)))
+        if http or ssl:
+            return http, ssl
+    return [], []
+
 def nginx_port():
-    return _port_marker("nginx/port", 8880)
+    """HTTP port: marker, else installed conf, else 80 (new installs;
+    existing 8880 installs keep 8880 via marker/conf)."""
+    marked = _marker_port_or_none("nginx/port")
+    if marked:
+        return marked
+    http, _ssl = _nginx_conf_listen_ports()
+    return http[0] if http else 80
 
 def nginx_ssl_port():
-    return _port_marker("nginx/ssl-port", 8881)
+    """HTTPS port: marker, else installed conf, else 443."""
+    marked = _marker_port_or_none("nginx/ssl-port")
+    if marked:
+        return marked
+    _http, ssl = _nginx_conf_listen_ports()
+    return ssl[0] if ssl else 443
+
+def nginx_listen_ports():
+    """[(port, is_ssl)] our nginx actually listens on (installed
+    conf), else the marker/default pair for a fresh install."""
+    http, ssl = _nginx_conf_listen_ports()
+    if http or ssl:
+        return [(p, False) for p in http] + [(p, True) for p in ssl]
+    ports = [(nginx_port(), False)]
+    if _marker_port_or_none("nginx/ssl-port"):
+        ports.append((nginx_ssl_port(), True))
+    return ports
 
 def hcr_port():
-    return _port_marker("hcr/port", 8445)
+    """Marker port, else 8080 (Channel404 parity; DT Proxy also
+    defaults to 8080 — only one of them can hold it)."""
+    return _port_marker("hcr/port", 8080)
+
+def ovpn_payload_port():
+    return _port_marker("ovpn-payload/port", 2053)
+
+def ovpn_payload_target_port():
+    """OpenVPN TCP port the payload proxy forwards to: the target
+    recorded at install, else the OpenVPN TCP marker (7505 default,
+    or 1194 if TCP OpenVPN was configured on 1194), else 1194 when
+    something already listens on 1194/tcp (Channel404-style TCP
+    OpenVPN) and no TCP marker was ever written."""
+    marked = _marker_port_or_none("ovpn-payload/target-port")
+    if marked:
+        return marked
+    tcp_marker = _marker_port_or_none("openvpn/tcp-port")
+    if tcp_marker:
+        return tcp_marker
+    if (1194, "tcp") in listening():
+        return 1194
+    return 7505
 
 def dnstt_backend_port():
     return _port_marker("dnstt/backend-port", 22)
@@ -265,7 +360,19 @@ def openvpn_udp_port():
 def openvpn_tcp_port():
     return _port_marker("openvpn/tcp-port", 7505)
 
-def psiphon_ossh_port():
+def psiphon_ossh_port(base=None):
+    """OSSH port for menu labels: multi-protocol marker if present,
+    else legacy ossh-port marker / 8444. (psiphon_location() above
+    already exposes the region label; both accept base= for tests.)"""
+    ports = psiphon_ports(base)
+    if ports.get("ossh"):
+        return ports["ossh"]
+    if base is not None:
+        try:
+            return int(open(os.path.join(
+                base, "psiphon/ossh-port")).read().strip())
+        except Exception:
+            return 8444
     return _port_marker("psiphon/ossh-port", 8444)
 
 # Psiphon multi-protocol (reference install flow): key, label, psiphond
@@ -472,6 +579,23 @@ def port_holder(port, proto="tcp", ss_output=None):
             return m.group(1) if m else "another service"
     return None
 
+def _busy_guard(port, proto="tcp", own_unit=None, own_port=None,
+                label="port", hint=""):
+    """Raise honest FAILED if port/proto is held by another service.
+
+    Reinstalling our own unit on its recorded port is allowed; a
+    same-named process (e.g. python3 DT Proxy vs python3 HCR, both
+    defaulting to 8080) is NOT assumed to be ours."""
+    holder = port_holder(port, proto)
+    if not holder:
+        return
+    if own_unit and own_port == port and service_active(own_unit):
+        return
+    raise RuntimeError(
+        "FAILED: %s %d/%s is already used by %s — choose another "
+        "port or stop that service first. Nothing changed.%s"
+        % (label, port, proto, holder, (" " + hint) if hint else ""))
+
 def firewall_note():
     """Reference-style firewall note for newly opened ports."""
     for cmd, name in ((["ufw", "status"], "ufw"),
@@ -589,34 +713,40 @@ def _dynamic_ports(name, pdisp):
                              (ws_ports() if ws_mode() in ("ws", "both") else [])
                              + ([wss_port()] if ws_mode() in ("wss", "both")
                                 else [])) + "/tcp",
-        "nginx": "%d/tcp" % nginx_port(),
+        "nginx": ",".join(str(p) for p in (
+                     [x for x, _ssl in nginx_listen_ports()]
+                     if installed("nginx")
+                     or _marker_port_or_none("nginx/port")
+                     else [nginx_port(), nginx_ssl_port()])) + "/tcp",
         "hcr": "%d/tcp" % hcr_port(),
         "psiphon": psiphon_ports_display(),
-        "openvpn": "%d/udp,%d/tcp" % (openvpn_udp_port(), openvpn_tcp_port()),
+        "openvpn": ",".join(
+            (["%d/udp" % openvpn_udp_port()]
+             if openvpn_mode() in ("udp", "both") else [])
+            + (["%d/tcp" % openvpn_tcp_port()]
+               if openvpn_mode() in ("tcp", "both") else [])),
+        "ovpn-payload": "%d/tcp" % ovpn_payload_port(),
     }.get(name, pdisp)
 
 def status():
+    """Active = installed AND every target service active AND its
+    port actually listening (where the port is known). A running
+    service with a dead/missing listener — or a stock nginx on 80
+    that is not our config — never reads Active."""
     rows = []
     kind = panel_kind()
+    ports = listening()
     for name, label, pdisp, port, proto, svc in PROTOCOLS:
-        if name in PANELS:
-            active = kind == name and service_active("x-ui")
-        elif name == "ws-proxy":
-            mode = ws_mode()
-            ws_up = service_active("illumoria-ws-proxy")
-            wss_up = service_active("illumoria-wss-proxy")
-            active = ((mode in ("ws", "both")) == ws_up) and \
-                     ((mode in ("wss", "both")) == wss_up) and \
-                     (ws_up or wss_up)
-        elif name == "openvpn":
-            mode = openvpn_mode()
-            udp_up = service_active("illumoria-openvpn-udp")
-            tcp_up = service_active("illumoria-openvpn-tcp")
-            active = ((mode in ("udp", "both")) == udp_up) and \
-                     ((mode in ("tcp", "both")) == tcp_up) and \
-                     (udp_up or tcp_up)
+        if name in PANELS and kind != name:
+            active = False
+        elif not installed(name):
+            active = False
         else:
-            active = service_active(svc) if svc else False
+            targets = _verify_targets(name)
+            active = bool(targets) and all(
+                service_active(unit_name)
+                and (tport is None or (tport, tproto) in ports)
+                for unit_name, tport, tproto in targets)
         pdisp = _dynamic_ports(name, pdisp)
         if name == "psiphon" and installed(name):
             loc = psiphon_location()
@@ -654,8 +784,10 @@ def _verify_targets(name):
                 for key, _l, _p, transport, _d in PSIPHON_PROTOCOLS
                 if key in ports] or \
                [("illumoria-psiphon", psiphon_ossh_port(), "tcp")]
-    dyn = {"ssl-tunnel": ssl_port(), "nginx": nginx_port(),
-           "hcr": hcr_port()}
+    if name == "nginx":
+        return [("nginx", p, "tcp") for p, _ssl in nginx_listen_ports()]
+    dyn = {"ssl-tunnel": ssl_port(), "hcr": hcr_port(),
+           "ovpn-payload": ovpn_payload_port()}
     row = next((r for r in PROTOCOLS if r[0] == name), None)
     if not row:
         return []
@@ -1013,14 +1145,16 @@ def dnstt_pubkey():
 
 # --------------------------------------------------------------- ws proxy
 def install_ws_proxy(mode="both", ws_port_=None, wss_port_=None,
-                     version="v1", ports=None):
-    """Websockets Proxy select version: illumoria-proxy-v1 (custom listen
-    port(s), x-illumoria-port header target, allowlist) or legacy
-    (WS/WSS -> SSH 22 only). mode ws|wss|both for TLS listener."""
+                     version=WS_DEFAULT_VERSION, ports=None):
+    """Websockets Proxy select version: v1.2-RustFast (default; custom
+    listen port(s), x-illumoria-port header target, allowlist) or
+    legacy (WS/WSS -> SSH 22 only). mode ws|wss|both for TLS listener.
+    Accepts "v1"/"v1.2-RustFast" for the default version."""
     if mode not in ("ws", "wss", "both"):
         raise ValueError("ws mode must be ws|wss|both")
+    version = _ws_version_token(version)
     if version not in ("v1", "legacy"):
-        raise ValueError("ws version must be v1|legacy")
+        raise ValueError("ws version must be v1.2-RustFast|legacy")
     cert, key = tls_cert("ws-proxy")
     listen = []
     for x in (ports or ([ws_port_] if ws_port_ else ws_ports())):
@@ -1046,7 +1180,8 @@ def install_ws_proxy(mode="both", ws_port_=None, wss_port_=None,
     legacy_flag = " --legacy" if version == "legacy" else ""
     if mode in ("ws", "both"):
         unit("illumoria-ws-proxy",
-             "Illumoria WebSockets Proxy v1 (WS)" if version == "v1"
+             "Illumoria WebSockets Proxy v1.2-RustFast (WS)"
+             if version == "v1"
              else "Illumoria WebSocket proxy (WS legacy)",
              "/usr/bin/python3 %s/servers/ws_proxy.py --ports %s "
              "--allow %s%s" % (OPT, ",".join(str(x) for x in listen),
@@ -1068,7 +1203,7 @@ def install_ws_proxy(mode="both", ws_port_=None, wss_port_=None,
     if mode in ("wss", "both"):
         parts.append("WSS on %d/tcp (%s)" % (sp, cert_s))
     if version == "v1":
-        return ("illumoria-proxy-v1: " + ", ".join(parts) +
+        return ("v1.2-RustFast: " + ", ".join(parts) +
                 " -> header x-illumoria-port target (default SSH 22; "
                 "allowlist %s; x-channel404-port also accepted)" % allow)
     return ", ".join(parts) + " -> SSH 22 (legacy)"
@@ -1079,13 +1214,19 @@ def uninstall_ws_proxy():
     return "WS/WSS proxy removed (cert kept)"
 
 # ------------------------------------------------------------------ nginx
-NGINX_FORWARD_DEFAULT = [22, 80, 443, 444, 2222, 8080, 8443, 8445]
+# Channel404 parity: Nginx Proxy (80/443) — HTTP 80 + HTTPS 443
+# (Let's Encrypt if present, else self-signed), dynamic /<port>/
+# forward to ANY localhost port except nginx's own listen ports.
+# Existing installs keep their marker/conf ports (e.g. 8880, or
+# 8880+8881 TLS) until reinstalled with new ports chosen.
+NGINX_FORWARD_DEFAULT = [22, 80, 443, 444, 2222, 8080, 8443]
 
 def nginx_forward_ports():
-    """Allowlist for dynamic /<port>/ forward, from manager config.
+    """Legacy allowlist reader, kept for compatibility only.
 
-    reference manager forwards to ANY local port; we restrict to our own
-    protocol ports (config key nginx_forward_ports in config.json)."""
+    The dynamic forward is no longer allowlist-restricted (404
+    parity: any localhost port except nginx's own), so this list no
+    longer gates nginx_config()."""
     try:
         import json
         ports = json.load(open(BASE + "/config.json")).get(
@@ -1106,9 +1247,33 @@ def nginx_grpc_supported():
         return False
 
 def nginx_config(port=None, cert=None, ssl_port=None):
-    ports = nginx_forward_ports()
-    allow = "|".join(str(p) for p in ports)
+    """Server block: listen port (default nginx_port(), 80 fresh /
+    8880 existing) + TLS listen ssl_port (default nginx_ssl_port(),
+    443 fresh) when cert is given or an LE cert exists. cert=False
+    forces HTTP-only (tests/legacy). install_nginx() always passes
+    a cert (LE or self-signed), so installs get 80+443.
+
+    /<port>/... forwards to ANY 127.0.0.1:<port> except nginx's own
+    listen ports (403) and out-of-range ports (400) — note this
+    exposes every localhost service through nginx, as in 404."""
+    port = _check_port(port or nginx_port(), "Nginx port")
+    ssl_port = _check_port(ssl_port or nginx_ssl_port(),
+                           "Nginx TLS port")
+    if ssl_port == port:
+        raise ValueError("Nginx HTTP and HTTPS ports must differ")
+    cert = cert if cert is not None else le_cert()
+    tls = ""
+    own = [port]
+    if cert:
+        own.append(ssl_port)
+        tls = ("    listen %d ssl;\n"
+               "    ssl_certificate %s;\n"
+               "    ssl_certificate_key %s;\n"
+               "    ssl_protocols TLSv1.2 TLSv1.3;\n"
+               % (ssl_port, cert[0], cert[1]))
+    own_re = "|".join(str(p) for p in own)
     grpc = ""
+    grpc_location = ""
     if nginx_grpc_supported():
         grpc = """
         # gRPC (VLESS/Trojan gRPC transport) goes to grpc_pass.
@@ -1116,8 +1281,6 @@ def nginx_config(port=None, cert=None, ssl_port=None):
             error_page 418 = @illumoria_grpc;
             return 418;
         }"""
-    grpc_location = ""
-    if nginx_grpc_supported():
         grpc_location = """
     location @illumoria_grpc {
         grpc_pass grpc://127.0.0.1:$fwdport;
@@ -1126,18 +1289,19 @@ def nginx_config(port=None, cert=None, ssl_port=None):
         grpc_send_timeout 86400s;
     }
 """
-    cert = cert if cert is not None else le_cert()
-    tls = ""
-    if cert:
-        tls = ("    listen %d ssl;\n"
-               "    ssl_certificate %s;\n"
-               "    ssl_certificate_key %s;\n"
-               "    ssl_protocols TLSv1.2 TLSv1.3;\n"
-               % (ssl_port or nginx_ssl_port(), cert[0], cert[1]))
-    return """server {
-    listen %d;
-%s    server_name %s;
-    # Default: WebSocket upgrade reverse-proxy to WS proxy :80.
+    ws = ws_port()
+    if ws in own:
+        # WS proxy marker points at nginx itself (both default 80):
+        # never proxy / to ourselves in a loop.
+        root = """    # WS proxy port %d == nginx listen port: root is a
+    # plain notice; use /<port>/ forward (e.g. /22/) instead.
+    location / {
+        default_type text/plain;
+        return 200 "Illumoria Nginx Proxy: use /<port>/ forward\\n";
+    }
+""" % ws
+    else:
+        root = """    # Default: WebSocket upgrade reverse-proxy to WS proxy :%d.
     location / {
         proxy_pass http://127.0.0.1:%d;
         proxy_http_version 1.1;
@@ -1148,12 +1312,19 @@ def nginx_config(port=None, cert=None, ssl_port=None):
         proxy_send_timeout 86400s;
         proxy_buffering off;
     }
-    # Dynamic forward (single-screen): /<port>/... -> 127.0.0.1:<port>
-    # Allowlist only (%s); other ports get 403. Edit
-    # nginx_forward_ports in %s/config.json, then reinstall nginx.
+""" % (ws, ws)
+    conf = """server {
+    listen %d;
+%s    server_name %s;
+%s    # Dynamic forward: /<port>/... -> 127.0.0.1:<port>, ANY
+    # localhost port except nginx's own (%s). This exposes local
+    # services publicly through nginx (Channel404 behaviour).
     location ~ ^/(?<fwdport>\\d+)/(?<fwdpath>.*)$ {
-        if ($fwdport !~ "^(%s)$") {
+        if ($fwdport ~ "^(%s)$") {
             return 403;
+        }
+        if ($fwdport > 65535) {
+            return 400;
         }%s
         proxy_pass http://127.0.0.1:$fwdport;
         proxy_http_version 1.1;
@@ -1165,48 +1336,68 @@ def nginx_config(port=None, cert=None, ssl_port=None):
         proxy_buffering off;
     }
 %s}
-""" % (port or nginx_port(), tls, DOMAIN, ws_port(),
-       ", ".join(str(p) for p in ports), BASE, allow, grpc, grpc_location)
+""" % (port, tls, DOMAIN, root, ", ".join(str(p) for p in own),
+       own_re, grpc, grpc_location)
+    return conf
 
-def install_nginx(port=None):
-    apt_install("nginx")
+def install_nginx(port=None, ssl_port=None):
+    """Install/manage Nginx Proxy (80/443 default; existing marker
+    ports respected, e.g. 8880 stays 8880). HTTPS uses Let's
+    Encrypt if present, else a self-signed cert. Busy-port guard:
+    if a non-nginx service (webhook, WS proxy, xray, ...) holds
+    either port, fail honestly before changing anything; an
+    existing nginx holding them is ours to reconfigure (other
+    server blocks are left in place, only the stock default site
+    is dropped, as before)."""
     port = _check_port(port or nginx_port(), "Nginx port")
-    if le_cert():
-        holder = port_holder(nginx_ssl_port())
+    ssl_port = _check_port(ssl_port or nginx_ssl_port(),
+                           "Nginx TLS port")
+    if ssl_port == port:
+        raise ValueError("Nginx HTTP and HTTPS ports must differ")
+    for p, what in ((port, "Nginx HTTP port"),
+                    (ssl_port, "Nginx HTTPS port")):
+        holder = port_holder(p, "tcp")
         if holder and holder != "nginx":
             raise RuntimeError(
-                "Nginx TLS port %d already used by %s — change "
-                "nginx/ssl-port marker or free it first"
-                % (nginx_ssl_port(), holder))
+                "FAILED: %s %d/tcp is already used by %s — free it "
+                "or choose another port (existing service left "
+                "untouched). Nothing changed." % (what, p, holder))
+    apt_install("nginx")
+    cert = tls_cert("nginx")  # LE preferred, else self-signed
+    cert_kind = "Let's Encrypt" if le_cert() else "self-signed"
     _write_marker("nginx/port", str(port))
-    conf = nginx_config(port)
+    _write_marker("nginx/ssl-port", str(ssl_port))
+    conf = nginx_config(port, cert=cert, ssl_port=ssl_port)
     grpc_note = " + gRPC" if nginx_grpc_supported() else " (no gRPC module)"
-    fwd_note = ("dynamic /<port>/ forward allowlist %s%s"
-                % (",".join(str(p) for p in nginx_forward_ports()), grpc_note))
-    if le_cert():
-        fwd_note += ", TLS listener %d (Let's Encrypt)" % nginx_ssl_port()
-    else:
-        fwd_note += ", no TLS listener (no LE cert — Nginx menu [4] SSL)"
+    ws = ws_port()
+    root_note = ("root notice (WS port %d == nginx port; use /<port>/ "
+                 "forward)" % ws if ws in (port, ssl_port)
+                 else "WS reverse-proxy to :%d (install ws-proxy too)" % ws)
+    fwd_note = ("dynamic /<port>/ forward to ANY localhost port "
+                "except nginx own %d/%d%s; HTTPS %d (%s cert); %s"
+                % (port, ssl_port, grpc_note, ssl_port, cert_kind,
+                   root_note))
     if is_dnf():
         write("/etc/nginx/conf.d/illumoria.conf", conf)
         run(["nginx", "-t"])
         run(["systemctl", "enable", "--now", "nginx"])
         run(["systemctl", "restart", "nginx"])
-        return ("Nginx on %d/tcp (RHEL conf.d) WS reverse-proxy to :%d, "
-                % (port, ws_port()) + fwd_note)
+        return ("Nginx Proxy on %d/tcp + %d/tcp TLS (RHEL conf.d), "
+                % (port, ssl_port) + fwd_note)
     write("/etc/nginx/sites-available/illumoria", conf)
     link = "/etc/nginx/sites-enabled/illumoria"
     if not os.path.lexists(link):
         os.symlink("/etc/nginx/sites-available/illumoria", link)
-    # Drop the default site so only our port answers.
+    # Drop the stock default site so only our server block answers
+    # on these ports (other sites are left untouched).
     default = "/etc/nginx/sites-enabled/default"
     if os.path.lexists(default):
         os.remove(default)
     run(["nginx", "-t"])
     run(["systemctl", "enable", "--now", "nginx"])
     run(["systemctl", "restart", "nginx"])
-    return ("Nginx on %d/tcp WS reverse-proxy to :%d (install ws-proxy "
-            "too), " % (port, ws_port()) + fwd_note)
+    return ("Nginx Proxy on %d/tcp + %d/tcp TLS, "
+            % (port, ssl_port) + fwd_note)
 
 def uninstall_nginx():
     run(["systemctl", "disable", "--now", "nginx"], check=False)
@@ -1216,7 +1407,8 @@ def uninstall_nginx():
               "/etc/nginx/sites-available/illumoria"):
         if os.path.lexists(p):
             os.remove(p)
-    return "Nginx stopped, Illumoria site removed (package kept)"
+    return ("Nginx stopped, Illumoria site removed (package, cert "
+            "and port markers kept)")
 
 # ---------------------------------------------------------------- openvpn
 def _default_iface():
@@ -1257,7 +1449,7 @@ script-security 2
        "ciphers": OVPN_DATA_CIPHERS}
 
 def openvpn_client_config(domain, udp_port, tcp_port, ca, tls_key,
-                          mode="both"):
+                          mode="udp"):
     """Single .ovpn with <connection> blocks: UDP first, TCP fallback
     (mode udp/tcp keeps only that block). CA + tls-crypt key embedded,
     so the file itself is a secret: written 600."""
@@ -1304,9 +1496,10 @@ def ensure_tls_crypt_key(path):
     os.chmod(path, 0o600)
     return path
 
-def install_openvpn(mode="both", udp_port=None, tcp_port=None):
-    """single-screen protocol choice: udp | tcp | both (default both,
-    the pre-Phase-B behaviour). tls-crypt + AEAD ciphers + ECDH."""
+def install_openvpn(mode="udp", udp_port=None, tcp_port=None):
+    """single-screen protocol choice: udp | tcp | both (default UDP
+    only, Channel404 parity; TCP/Both still selectable).
+    tls-crypt + AEAD ciphers + ECDH."""
     if mode not in ("udp", "tcp", "both"):
         raise ValueError("openvpn mode must be udp|tcp|both")
     apt_install("openvpn", "easy-rsa", "iptables")
@@ -1392,7 +1585,8 @@ WantedBy=multi-user.target
     for proto in ("udp", "tcp"):
         if mode in (proto, "both"):
             run(["systemctl", "restart", "illumoria-openvpn-" + proto])
-    # Client .ovpn: single file with UDP+TCP <connection> blocks, plus
+    # Client .ovpn: single file with <connection> block(s) for the
+    # installed mode (UDP only by default), plus
     # legacy per-proto files. All embed the tls-crypt key -> 600.
     ca = open(os.path.join(pki, "ca.crt")).read()
     tls_key = open(tls_crypt).read()
@@ -1407,8 +1601,8 @@ WantedBy=multi-user.target
             "tcp": "OpenVPN TCP %d" % tcp_port,
             "both": "OpenVPN UDP %d + TCP %d" % (udp_port, tcp_port)}[mode]
     return ("%s, tls-crypt + AES-256-GCM, PAM username/password auth, "
-            "client file %s/client.ovpn (UDP+TCP, keep secret)"
-            % (what, d))
+            "client file %s/client.ovpn (mode %s, keep secret)"
+            % (what, d, mode))
 
 def uninstall_openvpn():
     remove_unit("illumoria-openvpn-udp")
@@ -1548,10 +1742,17 @@ def uninstall_zivpn():
     n = dnat_remove("zivpn")
     return "ZiVPN-equivalent removed, %d DNAT rule(s) removed" % n
 
-def install_hcr(tls=True, port=None):
-    """single-screen TLS on/off (reference default off on 8080; ours stays on
-    8445 because DT Proxy uses 8080, TLS on by default)."""
+def install_hcr(tls=False, port=None):
+    """single-screen TLS on/off (Channel404 parity: default port
+    8080, TLS OFF). DT Proxy also defaults to 8080, so installing
+    HCR while DT Proxy holds 8080 fails honestly via the busy-port
+    guard instead of claiming SUCCESS on a dead listener."""
     port = _check_port(port or hcr_port(), "HCR port")
+    hint = ("DT Proxy also defaults to 8080 — stop DT Proxy or pick "
+            "another HCR port." if port == 8080 else "")
+    _busy_guard(port, "tcp", own_unit="illumoria-hcr",
+                own_port=_marker_port_or_none("hcr/port"),
+                label="HCR port", hint=hint)
     _write_marker("hcr/port", str(port))
     if tls:
         cert, key = tls_cert("hcr")
@@ -1848,6 +2049,10 @@ def uninstall_psiphon():
 
 # ---------------------------------------------------------------- dt proxy
 def install_dt_proxy():
+    _busy_guard(8080, "tcp", own_unit="illumoria-dt-proxy",
+                own_port=8080, label="DT Proxy port",
+                hint="HCR also defaults to 8080 — stop HCR or move it "
+                     "to another port.")
     unit("illumoria-dt-proxy", "Illumoria DT Proxy-equivalent (payload -> SSH)",
          "/usr/bin/python3 %s/servers/dt_proxy.py 8080" % OPT)
     return ("DT Proxy-equivalent on 8080/tcp: HTTP payload (101) / CONNECT / "
@@ -1858,6 +2063,48 @@ def uninstall_dt_proxy():
     remove_unit("illumoria-dt-proxy")
     return "DT Proxy-equivalent removed"
 
+# ------------------------------------------------------- ovpn payload proxy
+def install_ovpn_payload(port=None):
+    """OpenVPN Payload Proxy (default 2053): HTTP payload/CONNECT
+    proxy -> OpenVPN TCP (1194 if TCP OpenVPN is on 1194, else the
+    OpenVPN TCP marker, 7505 default). Custom port via prompt;
+    busy-port guard fails honestly before changing anything."""
+    port = _check_port(port or ovpn_payload_port(),
+                       "OpenVPN Payload Proxy port")
+    _busy_guard(port, "tcp", own_unit="illumoria-ovpn-payload",
+                own_port=_marker_port_or_none("ovpn-payload/port"),
+                label="OpenVPN Payload Proxy port")
+    # Recompute target from current OpenVPN state (ignore stale
+    # recorded target on reinstall).
+    tcp_marker = _marker_port_or_none("openvpn/tcp-port")
+    if tcp_marker:
+        target = tcp_marker
+    elif (1194, "tcp") in listening():
+        target = 1194
+    else:
+        target = 7505
+    _write_marker("ovpn-payload/port", str(port))
+    _write_marker("ovpn-payload/target-port", str(target))
+    unit("illumoria-ovpn-payload",
+         "Illumoria OpenVPN Payload Proxy (payload -> OpenVPN TCP)",
+         "/usr/bin/python3 %s/servers/ovpn_payload_proxy.py %d "
+         "127.0.0.1 %d" % (OPT, port, target))
+    msg = ("OpenVPN Payload Proxy on %d/tcp: HTTP payload (101) / "
+           "CONNECT / direct TCP -> OpenVPN TCP 127.0.0.1:%d. "
+           "Payload: GET / HTTP/1.1[crlf]Host: %s[crlf]Upgrade: "
+           "websocket[crlf][crlf] port %d, then OpenVPN TCP stream."
+           % (port, target, DOMAIN, port))
+    if (target, "tcp") not in listening():
+        msg += ("\n⚠️ OpenVPN TCP %d is NOT listening yet (mode=%s) "
+                "— payload clients will fail until OpenVPN is "
+                "installed with TCP or Both selected."
+                % (target, openvpn_mode()))
+    return msg
+
+def uninstall_ovpn_payload():
+    remove_unit("illumoria-ovpn-payload")
+    return "OpenVPN Payload Proxy removed (port markers kept)"
+
 INSTALLERS = {
     "badvpn": install_badvpn, "udp-custom": install_udp_custom,
     "ssl-tunnel": install_ssl_tunnel, "dnstt": install_dnstt,
@@ -1865,7 +2112,8 @@ INSTALLERS = {
     "openvpn": install_openvpn, "x-ui": install_xui_panel,
     "3x-ui": install_3xui,
     "zivpn": install_zivpn, "hcr": install_hcr, "psiphon": install_psiphon,
-    "dt-proxy": install_dt_proxy, "letsencrypt": install_letsencrypt,
+    "dt-proxy": install_dt_proxy, "ovpn-payload": install_ovpn_payload,
+    "letsencrypt": install_letsencrypt,
 }
 UNINSTALLERS = {
     "badvpn": uninstall_badvpn, "udp-custom": uninstall_udp_custom,
@@ -1875,12 +2123,14 @@ UNINSTALLERS = {
     "3x-ui": uninstall_3xui,
     "zivpn": uninstall_zivpn, "hcr": uninstall_hcr, "psiphon": uninstall_psiphon,
     "dt-proxy": uninstall_dt_proxy,
+    "ovpn-payload": uninstall_ovpn_payload,
 }
 PLACEHOLDER_INFO = {}
 
 def install(name, **opts):
     """Disk pre-check -> install -> verify port/service before SUCCESS.
-    opts: ws-proxy/openvpn mode=..., hcr tls=True/False."""
+    opts: ws-proxy/openvpn mode=..., hcr tls=True/False (default
+    False), ovpn-payload/nginx port=... ."""
     if name in PLACEHOLDERS:
         return PLACEHOLDER_INFO[name]
     if name not in INSTALLERS:
@@ -1941,10 +2191,10 @@ def info(name):
                      "to 8.8.8.8 — use a DoH resolver (e.g. Google DoH) "
                      "in the client app.")
     if name == "ws-proxy":
-        lines.append("Version: %s (illumoria-proxy-v1 = header target "
-                     "port; legacy = SSH only)"
-                     % ("illumoria-proxy-v1" if ws_version() == "v1"
-                        else "legacy"))
+        lines.append("Version: %s (%s; own Python implementation)"
+                     % (ws_version_label(),
+                        "header target port, default"
+                        if ws_version() == "v1" else "SSH only"))
         lines.append("Mode: %s (ws ports=%s, wss=%d)"
                      % (ws_mode(),
                         ",".join(str(x) for x in ws_ports()), wss_port()))
@@ -1960,9 +2210,11 @@ def info(name):
                          "[crlf]Upgrade: websocket[crlf]x-illumoria-port: %d"
                          "[crlf][crlf]" % (DOMAIN, openvpn_tcp_port()))
     if name == "openvpn":
-        lines.append("Mode: %s (udp=%d, tcp=%d, both)"
-                     % (openvpn_mode(), openvpn_udp_port(), openvpn_tcp_port()))
-        lines.append("Client file: %s/openvpn/client.ovpn (UDP+TCP <connection> blocks, tls-crypt embedded, 600)" % BASE)
+        lines.append("Mode: %s (default UDP only; udp=%d, tcp=%d; "
+                     "TCP/Both selectable at install)"
+                     % (openvpn_mode(), openvpn_udp_port(),
+                        openvpn_tcp_port()))
+        lines.append("Client file: %s/openvpn/client.ovpn (<connection> blocks for installed mode, tls-crypt embedded, 600)" % BASE)
         lines.append("Crypto: tls-crypt, data-ciphers " + OVPN_DATA_CIPHERS + ", auth SHA256, dh none/ecdh prime256v1")
         lines.append("Auth: managed username/password")
     if name in PANELS:
@@ -1982,6 +2234,9 @@ def info(name):
         lines.append("Handshake: ILLU-ZI1 <user> <pass> (own equivalent; "
                      "official ZiVPN app will NOT connect)")
     if name == "hcr":
+        lines.append("Port: %d (default 8080, TLS default OFF; DT "
+                     "Proxy also defaults to 8080 — only one can "
+                     "hold it)" % hcr_port())
         if hcr_tls():
             lines.append("TLS: ON — SSH+SSL/stunnel mode, SNI %s (own "
                          "equivalent; official HCR clients will NOT "
@@ -1993,6 +2248,19 @@ def info(name):
     if name == "dt-proxy":
         lines.append("HTTP payload/CONNECT -> SSH (own equivalent; official "
                      "DTunnel-protocol mode will NOT connect)")
+        lines.append("Port 8080 is shared default with HCR — only one "
+                     "of DT Proxy / HCR can hold it")
+    if name == "ovpn-payload":
+        target = ovpn_payload_target_port()
+        lines.append("HTTP payload (101) / CONNECT / direct TCP -> "
+                     "OpenVPN TCP 127.0.0.1:%d" % target)
+        lines.append("Payload: GET / HTTP/1.1[crlf]Host: %s[crlf]"
+                     "Upgrade: websocket[crlf][crlf]  port %d"
+                     % (DOMAIN, ovpn_payload_port()))
+        if (target, "tcp") not in listening():
+            lines.append("⚠️ OpenVPN TCP %d not listening (mode=%s) "
+                         "— install OpenVPN with TCP/Both first"
+                         % (target, openvpn_mode()))
     if name == "psiphon":
         loc = psiphon_location()
         detected = detect_server_country()
@@ -2009,20 +2277,33 @@ def info(name):
     if name in ("ssl-tunnel", "ws-proxy"):
         lines.append("Cert: %s" % ("Let's Encrypt" if le_cert() else "self-signed"))
     if name == "nginx":
-        ports = nginx_forward_ports()
+        listen = nginx_listen_ports()
+        if not installed("nginx") and not _marker_port_or_none(
+                "nginx/port"):
+            listen = [(nginx_port(), False), (nginx_ssl_port(), True)]
+        own = [p for p, _ssl in listen]
+        lines.append("Listen: %s (80 HTTP + 443 HTTPS default; "
+                     "existing marker ports respected)"
+                     % ", ".join("%d%s" % (p, " ssl" if ssl else "")
+                                 for p, ssl in listen))
+        lines.append("Cert: %s" % ("Let's Encrypt" if le_cert()
+                                   else "self-signed (no LE cert)"))
         lines.append("Dynamic forward: /<port>/... -> 127.0.0.1:<port> "
-                     "(single-screen, but allowlist only: %s; "
-                     "other ports 403)"
-                     % ",".join(str(p) for p in ports))
-        lines.append("Allowlist edit: nginx_forward_ports in %s/config.json, "
-                     "then reinstall nginx" % BASE)
+                     "ANY localhost port except nginx own %s "
+                     "(exposes local services publicly, 404-style)"
+                     % "/".join(str(p) for p in own))
         lines.append("gRPC: %s (application/grpc -> grpc_pass)"
                      % ("supported" if nginx_grpc_supported()
                         else "not supported by this nginx build"))
         lines.append("Payload (WS via nginx): GET / HTTP/1.1[crlf]Host: %s"
-                     "[crlf]Upgrade: websocket[crlf][crlf]  port %d" % (DOMAIN, nginx_port()))
+                     "[crlf]Upgrade: websocket[crlf][crlf]  port %d"
+                     % (DOMAIN, nginx_port()))
         lines.append("Payload (SSH direct): GET /22/ HTTP/1.1[crlf]Host: %s"
-                     "[crlf]Upgrade: websocket[crlf][crlf]  port %d" % (DOMAIN, nginx_port()))
+                     "[crlf]Upgrade: websocket[crlf][crlf]  port %d"
+                     % (DOMAIN, nginx_port()))
         lines.append("Payload (SSL tunnel): GET /444/ HTTP/1.1[crlf]Host: %s"
-                     "[crlf]Upgrade: websocket[crlf][crlf]  port %d" % (DOMAIN, nginx_port()))
+                     "[crlf]Upgrade: websocket[crlf][crlf]  port %d"
+                     % (DOMAIN, nginx_port()))
+        lines.append("HTTPS payload: same paths on port %d (TLS)"
+                     % nginx_ssl_port())
     return "\n".join(lines)

@@ -136,7 +136,7 @@ if [ "$DRY_RUN" = 1 ]; then
   echo "  Disk free      : ${FREE_MB}MB (minimum ${DISK_MIN_MB}MB)"
   select_ssh_ports >/dev/null
   echo "  SSH ports      : 22${SSH_EXTRA_PORTS:+ $SSH_EXTRA_PORTS} (2222/443 only if free or already sshd; drop-in config, backup taken)"
-  echo "  Checker cron   : every 1 minute + @reboot"
+  echo "  Auto Execution : Disabled by default (enable in menu [23])"
   if [ "$FREE_MB" -lt "$DISK_MIN_MB" ]; then
     echo "  ⚠️ Disk below minimum — real install would abort."
   fi
@@ -339,11 +339,20 @@ restart_ssh() {
 restart_ssh || true
 
 # ------------------------------------------------------------ cron + units
-cat > /etc/cron.d/illumoria-manager <<'EOF'
+# Auto Execution defaults to Disabled on fresh install (reference parity);
+# an existing checker cron (user enabled it) is preserved on update.
+if [ -f /etc/cron.d/illumoria-manager ] && \
+   grep -q -- '--cron-check' /etc/cron.d/illumoria-manager; then
+  cat > /etc/cron.d/illumoria-manager <<'EOF'
 * * * * * root /usr/local/bin/menu --cron-check >> /var/log/illumoria-manager.log 2>&1
 @reboot root /usr/local/bin/menu --cron-check >> /var/log/illumoria-manager.log 2>&1
 17 3 * * * root /usr/local/bin/menu license-verify >> /var/log/illumoria-manager.log 2>&1
 EOF
+else
+  cat > /etc/cron.d/illumoria-manager <<'EOF'
+17 3 * * * root /usr/local/bin/menu license-verify >> /var/log/illumoria-manager.log 2>&1
+EOF
+fi
 chmod 644 /etc/cron.d/illumoria-manager
 systemctl enable --now cron >/dev/null 2>&1 || systemctl enable --now crond >/dev/null 2>&1 || true
 systemctl enable --now vnstat >/dev/null 2>&1 || true

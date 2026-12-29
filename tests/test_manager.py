@@ -114,12 +114,12 @@ class TestMenuCancelSafety(unittest.TestCase):
     def test_defaults(self):
         self.assertEqual(self._opts("ssl-tunnel", [""]), {"port": 444})
         self.assertEqual(self._opts("hcr", ["", ""]),
-                         {"port": 8445, "tls": True})
+                         {"port": 8080, "tls": False})
         self.assertEqual(self._opts("x-ui", [""]), {"version": "latest"})
         opts = self._opts("dnstt", ["", "", ""])
-        self.assertEqual(opts["backend_port"], 22)
+        self.assertEqual(opts["backend_port"], 8787)
         opts = self._opts("udp-custom", ["", ""])
-        self.assertEqual(opts, {"passwords": [], "dnat": False})
+        self.assertEqual(opts, {"passwords": [], "dnat": True})
         self.assertEqual(self._opts("psiphon", ["", "", "", "", ""]),
                          {"ossh_port": 8443, "ssh_port": 2222,
                           "quic_port": 8444, "tls_port": 8445,

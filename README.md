@@ -37,7 +37,7 @@ Domain က install ချိန် `--domain` / env `ILLUMORIA_DOMAIN` နဲ့
 
 - **User Management** — account ဆောက် (default 30 ရက် / quota unlimited / connection 1), trial account (1/2/6/12/24 နာရီ, အချိန်ပြည့်ရင် auto-delete), list, delete/lock/unlock/renew — batch ရွေးချယ်မှု `1 3 5` နဲ့ `1-4` range ရတယ်
 - **Quota** — user တစ်ယောက်ချင်း traffic (server က ထွက်တဲ့ egress) ကို iptables owner-match counter နဲ့ တိုင်းပြီး GB ပြည့်ရင် auto-lock
-- **Connection limit + expiry** — 5 မိနစ်တစ်ခါ cron checker က စစ်ပြီး ပိုနေတဲ့ session ပိတ်၊ သက်တမ်းကုန်ရင် lock (trial ဆို delete)
+- **Connection limit + expiry** — cron checker (Auto Execution) က စစ်ပြီး ပိုနေတဲ့ session ပိတ်၊ သက်တမ်းကုန်ရင် lock (trial ဆို delete)။ ⚠️ **Auto Execution က install အသစ်မှာ default Disabled** မို့ menu [23] ကနေ ON မလုပ်မချင်း ဒီစစ်ဆေးမှု မလည်ပါ
 - **SSH banner** — login ဝင်ရင် expiry / quota ကျန် / active session ပြတယ်၊ interactive shell မရဘဲ tunneling ပဲ ရတယ်
 - **Backup/Restore** — DB + config ကို `/root/illumoria-backups/*.tar.gz`
 
@@ -52,12 +52,13 @@ Menu → Protocol & Panel Management မှာ တစ်ခုချင်း In
 | SSL Tunnel | 444/tcp | stunnel TLS → SSH 22, Let's Encrypt cert (auto-renew) |
 | DNSTT SlowDNS | 53/udp | source build (bamsoftware/dnstt), NS `dns.bgtest.illumoria.my.id`, pubkey menu Info မှာ ပြတယ် |
 | Websockets Proxy | custom port(s) + 8443/tcp (WSS) | illumoria-proxy-v1: `x-illumoria-port` header နဲ့ local target ရွေးရ (default SSH 22, OpenVPN TCP အတွက် header ထည့်), allowlist target ပဲ, TCP_NODELAY/64KiB/5s dial, listen port အများကြီး ရွေးရ။ legacy version လည်း ရွေးရ |
-| Nginx Proxy | 8880/tcp | WebSocket upgrade ကို WS proxy :80 ဆီ reverse proxy + dynamic `/<port>/` forward (allowlist) + gRPC support |
-| OpenVPN | 1194/udp + 7505/tcp | PAM username/password auth (managed account ပဲ), client file `/etc/illumoria-manager/openvpn/client-udp.ovpn` / `client-tcp.ovpn`, NAT အပါ။ Install ချိန် UDP only / TCP only / Both (default) ရွေးရ |
+| Nginx Proxy | 80/tcp + 443/tcp (default; custom port ရွေးရ) | WebSocket upgrade reverse proxy + dynamic `/<port>/` forward — **any-port forward**: localhost port အားလုံးကို forward ပေးတယ် (အခြား manager ပုံစံအတိုင်း) + gRPC support။ ⚠️ **လုံခြုံမှု သတိပေးချက်**: any-port forward ဆိုတာ server ပေါ်က local service အားလုံး (panel/database စသည်) ကို အပြင်ကနေ `/<port>/` path နဲ့ လှမ်းထိနိုင်တယ် — မလိုရင် Nginx Proxy မတင်ပါနဲ့၊ တင်ထားရင် local service တွေကို password/firewall နဲ့ ကာထားပါ |
+| OpenVPN | 1194/udp (default) + 7505/tcp (ရွေးချယ်ခွင့်) | PAM username/password auth (managed account ပဲ), client file `/etc/illumoria-manager/openvpn/client.ovpn` (UDP အရင်၊ TCP ပါရင် fallback), NAT အပါ။ Install ချိန် **UDP only (default)** / TCP only / Both ရွေးရ — default က UDP ပဲ ဖြစ်ပြီး TCP က payload proxy တွေအတွက် လိုမှ ထည့်ရတယ် |
+| OpenVPN Payload Proxy | 2053/tcp (default; custom port ရွေးရ) | HTTP payload proxy → OpenVPN TCP ဆီ forward တယ်။ Payload ဥပမာ: `GET / HTTP/1.1[crlf]Host: <host>[crlf]Upgrade: websocket[crlf]x-illumoria-port: 7505[crlf][crlf]` (target က OpenVPN TCP port အမှန်)။ TCP-only ဖြစ်လို့ OpenVPN TCP ဖွင့်ထားမှ ရတယ် — ပုံမှန် OpenVPN default ကတော့ UDP ပဲ |
 | X-UI Panel | random port | official alireza0/x-ui release tarball (install script မသုံး), credential `/etc/illumoria-manager/x-ui-panel.env` (root only) |
 | 3X-UI Panel | random port | official MHSanaei/3x-ui release tarball (install script မသုံး), credential `/etc/illumoria-manager/x-ui.env` (root only)။ X-UI နဲ့ 3X-UI က `/usr/local/x-ui` + `x-ui.service` မျှသုံးလို့ တစ်ခုပဲ တင်လို့ရတယ် — တစ်ခုရှိရင် နောက်တစ်ခု install ကို အရင် uninstall လုပ်ခိုင်းပြီး ငြင်းတယ် |
 | ZiVPN-equivalent | 5667/udp | ကိုယ်ပိုင် ILLU-ZI1 auth UDP tunnel → SSH — official ZiVPN app နဲ့ မကိုက်ဘူး |
-| HCR-equivalent | 8445/tcp | TLS tunnel → SSH, Let's Encrypt cert, SNI domain — official HCR client နဲ့ မကိုက်ဘူး၊ SSH+SSL mode သုံး။ Install ချိန် TLS on/off ရွေးရ (default on; off ဆို plain tunnel) |
+| HCR-equivalent | 8080/tcp (default; custom port ရွေးရ) | plain SSH tunnel → SSH — **TLS off က default** (SNI မလို၊ app မှာ SSL/SNI မဖွင့်ပါနဲ့)။ Install ချိန် TLS on/off ရွေးရ (on ရွေးမှ Let's Encrypt cert + SNI domain နဲ့ SSH+SSL mode ဖြစ်မယ်) — official HCR client နဲ့ မကိုက်ဘူး။ 8080 ကို တခြား service (ဥပမာ DT Proxy) သုံးနေရင် custom port ရွေးပါ |
 | DT Proxy-equivalent | 8080/tcp | HTTP payload (101) / CONNECT / plain SSH → SSH — official DTunnel app DTunnel-protocol mode မကိုက်ဘူး၊ SSH+payload mode ရတယ်။ Main menu [13] DT Proxy Manager ထဲမှာ (protocol menu ထဲ မပါ) |
 | Psiphon | OSSH 8443/tcp, SSH 2222/tcp, QUIC-OSSH 8444/udp, TLS-OSSH 8445/tcp (default; 0=disable) | official open-source psiphond source build, location ရွေးရ, server entry `/etc/illumoria-manager/psiphon/server-entry.dat` |
 
@@ -68,9 +69,10 @@ Menu → Protocol & Panel Management မှာ တစ်ခုချင်း In
 - **SSH + WebSocket**: WS mode, host အတူ, port 80 (WSS ဆို 8443), payload `GET / HTTP/1.1[crlf]Host: bgtest.illumoria.my.id[crlf]Upgrade: websocket[crlf][crlf]`
 - **SlowDNS**: DNSTT mode, NS `dns.bgtest.illumoria.my.id`, pubkey menu Info မှာယူ, SSH host/port 22
 - **BadVPN**: SSH ချိတ်ပြီး UDP gateway `127.0.0.1:7300`
-- **OpenVPN**: `client-udp.ovpn` import, username/password ထည့်
-- **HCR-equivalent**: SSH+SSL mode, port 8445, SNI `bgtest.illumoria.my.id`
-- **Nginx dynamic forward**: port 8880, path `/22/` ဆိုရင် sshd, `/444/` ဆိုရင် SSL tunnel, `/80/` ဆိုရင် WS proxy ဆီ forward — payload ဥပမာ `GET /22/ HTTP/1.1[crlf]Host: bgtest.illumoria.my.id[crlf]Upgrade: websocket[crlf][crlf]`။ အခြား manager က port အားလုံး forward ပေးပေမယ့် Illumoria က allowlist (22/80/443/444/2222/8080/8443/8445) ပဲ ပေးတယ်၊ ကျန်တဲ့ port 403 ပြန်တယ် (SSRF/local service ထိခိုက်မှု ကာကွယ်ဖို့)။ Allowlist ပြောင်းချင်ရင် `/etc/illumoria-manager/config.json` ထဲ `nginx_forward_ports` ပြင်ပြီး `menu proto-install nginx` ပြန် run။ gRPC transport (content-type `application/grpc`) ဆိုရင် `grpc_pass` နဲ့ forward တယ် (nginx build မှာ http_v2 module ပါမှသာ၊ မပါရင် အလိုအလျောက် ချန်ထားတယ်)
+- **OpenVPN**: `client.ovpn` import, username/password ထည့် — default transport က **UDP 1194** (TCP 7505 က ရွေးချယ်ခွင့်/fallback)
+- **OpenVPN Payload Proxy**: host `bgtest.illumoria.my.id`, port **2053** (default; custom ပြောင်းထားရင် အဲ့ port), payload `GET / HTTP/1.1[crlf]Host: bgtest.illumoria.my.id[crlf]Upgrade: websocket[crlf]x-illumoria-port: 7505[crlf][crlf]` — target က OpenVPN TCP 7505 (TCP-only; UDP default နဲ့ မရောပါနဲ့)
+- **HCR-equivalent**: plain SSH tunnel mode, port **8080** (default), **TLS off (default)** မို့ SNI မထည့်ပါနဲ့၊ app မှာ SSL/SNI မဖွင့်ပါနဲ့။ TLS on ရွေးထားတဲ့ install ဆိုမှ SSH+SSL mode + SNI `bgtest.illumoria.my.id`
+- **Nginx dynamic forward**: port **80** (plain) / **443** (TLS) default, path `/22/` ဆိုရင် sshd, `/444/` ဆိုရင် SSL tunnel, `/80/` ဆိုရင် WS proxy ဆီ forward — payload ဥပမာ `GET /22/ HTTP/1.1[crlf]Host: bgtest.illumoria.my.id[crlf]Upgrade: websocket[crlf][crlf]`။ **Any-port forward** ဖြစ်လို့ `/<port>/` နဲ့ localhost port အားလုံးကို forward ပေးတယ် (allowlist မရှိတော့ဘူး)။ ⚠️ **လုံခြုံမှု သတိပေးချက်**: ဒါက server ပေါ်က local service အားလုံး (panel/database စသည်) ကို အပြင်က လှမ်းထိနိုင်အောင် ဖွင့်ပေးတာမို့ မလိုရင် Nginx Proxy မတင်ပါနဲ့၊ တင်ထားရင် local service တွေကို password/firewall နဲ့ ကာထားပါ။ gRPC transport (content-type `application/grpc`) ဆိုရင် `grpc_pass` နဲ့ forward တယ် (nginx build မှာ http_v2 module ပါမှသာ၊ မပါရင် အလိုအလျောက် ချန်ထားတယ်)
 - **UDP relay / ZiVPN-equivalent**: ကိုယ်ပိုင် client လိုတယ် — handshake `ILLU-UDP1 user pass` (36712) / `ILLU-ZI1 user pass` (5667) ပို့ပြီး SSH stream ဆက်ပို့
 
 
@@ -104,7 +106,7 @@ menu lock-user USER
 menu unlock-user USER
 menu renew-user USER DAYS
 menu proto-status
-menu proto-install NAME [MODE]  # badvpn udp-custom ssl-tunnel dnstt ws-proxy nginx zivpn hcr psiphon openvpn x-ui 3x-ui dt-proxy letsencrypt
+menu proto-install NAME [MODE]  # badvpn udp-custom ssl-tunnel dnstt ws-proxy nginx zivpn hcr psiphon openvpn ovpn-payload x-ui 3x-ui dt-proxy letsencrypt
                                 # MODE: ws-proxy ws|wss|both, openvpn udp|tcp|both, hcr tls|plain
 menu proto-uninstall NAME
 menu proto-info NAME
@@ -125,7 +127,7 @@ menu restart-service NAME
 - Quota က egress (download) traffic ပဲ တိုင်းတယ် — iptables owner match က OUTPUT chain မှာပဲ အလုပ်လုပ်လို့
 - DB က `/etc/illumoria-manager/manager.db` (root only, 600)
 - **UDP Custom / ZiVPN**: ePro UDP Custom နဲ့ ZiVPN က Hysteria-1 အခြေခံ closed-source binary တွေ၊ protocol spec မထုတ်ထားလို့ exact client compatibility က သူတို့ binary မသုံးဘဲ လုပ်မရဘူး။ ဒီ relay တွေက ကိုယ်ပိုင် auth handshake (`ILLU-UDP1 <user> <pass>` / `ILLU-ZI1 <user> <pass>`) နဲ့ SSH stream ကို UDP ထဲ သယ်တယ် — locked/expired/quota/connection limit စစ်တယ်၊ byte usage မှတ်တယ်။ HTTP Custom UDP Custom mode / ZiVPN app နဲ့ မရဘူး
-- **HCR**: proprietary framed protocol, spec မရှိ။ HCR-equivalent က TLS tunnel (8445) — SSH+SSL/stunnel mode နဲ့ ချိတ်ရုံပဲ၊ official HCR client မရဘူး
+- **HCR**: proprietary framed protocol, spec မရှိ။ HCR-equivalent က port 8080 (default) plain SSH tunnel (**TLS off default**, SNI မလို) — TLS on ရွေးထားမှ SSH+SSL/stunnel mode နဲ့ ချိတ်ရတယ်၊ official HCR client မရဘူး
 - **Psiphon**: official open-source psiphond အစစ်၊ protocol ၄ မျိုး (OSSH/SSH/QUIC-OSSH/TLS-OSSH) + server location (နိုင်ငံ ၁၆ ခု / custom code / none) ရွေးရ။ Install ချိန် port ပြည့်နေရင် ဘယ် service သုံးနေလဲ ပြပြီး ပြန်တောင်းတယ် (service မသတ်ဘူး)။ Reinstall ဆို config/entry အဟောင်း backup အရင်ယူပြီး verify မအောင်ရင် rollback ပြန်လုပ်တယ်။ Binary က glibc မကိုက်ရင် (AlmaLinux မှာ prebuilt binary ပြဿနာ) static source build ပြန်ဆောက်တယ်၊ မရရင် FAILED အမှန်ပြတယ်။ Client က server-entry.dat ကို TargetServerEntry ထဲ ထည့်ရတယ် — သာမန် Psiphon app က ကိုယ်ပိုင် server entry လက်မခံဘူး
 
 ### Psiphon Region label နဲ့ Exit IP (အရေးကြီး)
@@ -143,11 +145,11 @@ Psiphon open-source code စစ်ဆေးချက်အရ **Region ဆို
 
 - **Bulk Create** — prefix + အရေအတွက်၊ password auto-generate၊ စာရင်း `/root/illumoria-bulk-*.txt` (600) သိမ်း။ CLI: `menu bulk-create PREFIX COUNT [DAYS] [QUOTA_GB] [CONN]`
 - **Edit Account** — password / ကျန်ရက် / quota / connection limit ပြောင်း။ CLI: `menu edit-user USER [--password P] [--days N] [--quota GB] [--conn N]`
-- **Client Config Generator** — user တစ်ယောက်အတွက် SSH/SSL/WS/WSS/DT/SlowDNS(DoH မှတ်ချက်အပါ)/OpenVPN/Psiphon setting အစုံ စာသား၊ `/root/illumoria-config-USER.txt` သိမ်း။ Password က server မှာ မသိမ်းထားလို့ config ထုတ်ချိန် ထည့်ပေးမှ ပါတယ်။ CLI: `menu client-config USER [PASSWORD]`
+- **Client Config Generator** — user တစ်ယောက်အတွက် SSH/SSL/WS/WSS/DT/SlowDNS(DoH မှတ်ချက်အပါ)/OpenVPN (UDP default)/OpenVPN Payload Proxy (2053 default, payload ဥပမာအပါ)/Nginx (80/443)/HCR (8080, TLS off default)/Psiphon setting အစုံ စာသား (active ဖြစ်နေတဲ့ protocol ပဲ ပြတယ်)၊ `/root/illumoria-config-USER.txt` သိမ်း။ Password က server မှာ မသိမ်းထားလို့ config ထုတ်ချိန် ထည့်ပေးမှ ပါတယ်။ CLI: `menu client-config USER [PASSWORD]`
 - **Trial options** — 1h/3h/6h/12h/1d/3d/custom (1-720 နာရီ)
 - **Banner Options** — classic/minimal/boxed style + custom text line၊ config မှာ သိမ်း၊ login banner မှာ ပြတယ်။ CLI: `menu banner set STYLE [TEXT]`
 - **DT Proxy-equivalent** — 8080/tcp payload proxy (အပေါ် table ကြည့်)
-- **single-screen main screen (default UI)** — အခြား manager ပုံစံအတိုင်း main screen တစ်ခုထဲ အကုန်မြင်ရ၊ numbering တူ: User Management 1-11 (Create/Delete/Renew/Lock/Unlock/Edit/List/Config/Trial/Bandwidth/Bulk), VPN & Protocols 12-15 (Protocol Manager (Phase B မှာ အခြား manager နံပါတ်/အစဉ်အတိုင်း ပြင်ပြီး — အောက်က Phase B ကြည့်)၊ DT Proxy Manager၊ Traffic Monitor၊ Block Torrent), System Settings 16-24 (CloudFlare Domain၊ Banner၊ Auto-Reboot၊ Backup/Restore၊ Cleanup Expired၊ Update Script၊ Auto Execution checker cron ON/OFF၊ More Tools), Danger Zone 99 Uninstall / 0 Exit။ အရောင် purple/cyan/green၊ column နှစ်ခု (terminal ကျဉ်းရင် တစ်ခု)။ More Tools (24) ထဲမှာ themes/speedtest/online-kick/logs/domain/auto-backup အကုန်ပါတယ်။ အရင် submenu ပုံစံ လိုချင်ရင် More Tools → UI Mode → submenu၊ CLI: `menu ui-mode submenu`
+- **single-screen main screen (default UI)** — အခြား manager ပုံစံအတိုင်း main screen တစ်ခုထဲ အကုန်မြင်ရ၊ numbering တူ: User Management 1-11 (Create/Delete/Renew/Lock/Unlock/Edit/List/Config/Trial/Bandwidth/Bulk), VPN & Protocols 12-15 (Protocol Manager (Phase B မှာ အခြား manager နံပါတ်/အစဉ်အတိုင်း ပြင်ပြီး — အောက်က Phase B ကြည့်)၊ DT Proxy Manager၊ Traffic Monitor၊ Block Torrent), System Settings 16-23 (CloudFlare Domain၊ Banner၊ Auto-Reboot၊ Backup/Restore၊ Cleanup Expired၊ Update Script၊ Auto Execution checker cron ON/OFF), Danger Zone 99 Uninstall / 0 Exit။ **Main menu မှာ [24] ကို မပြတော့ဘူး (hidden)** — More Tools ကို သုံးချင်ရင် မြင်ရတဲ့ menu ထဲ မပါပေမယ့် `24` လို့ ရိုက်ထည့်ရင် ဝင်လို့ရတယ် (themes/speedtest/online-kick/logs/domain/auto-backup အကုန်ပါတယ်)။ **Auto Execution က install အသစ်မှာ default Disabled** ဖြစ်တယ် — checker cron (expiry/quota/connection-limit စစ်ဆေးမှု) က ကိုယ်တိုင် menu [23] ကနေ ON မလုပ်မချင်း မလည်ဘူး၊ ဒါကြောင့် သက်တမ်းကုန်/quota ပြည့် account တွေကို auto-lock လုပ်စေချင်ရင် install ပြီးပြီးချင်း ON လုပ်ထားပါ။ အရောင် purple/cyan/green၊ column နှစ်ခု (terminal ကျဉ်းရင် တစ်ခု)။ အရင် submenu ပုံစံ လိုချင်ရင် hidden [24] More Tools → UI Mode → submenu၊ CLI: `menu ui-mode submenu`
 - **AlmaLinux/dnf support** — installer + protocol installer တွေ apt/dnf နှစ်မျိုးလုံး၊ package name mapping (stunnel4→stunnel, golang-go→golang စသည်)၊ nginx RHEL conf.d layout
 - **Cloudflare Domain Auto-Setup** — System Tools → Cloudflare Domain: API token (root-only `/etc/illumoria-manager/cloudflare-token` 600 သိမ်း၊ log မထုတ်) + domain ထည့်ရင် A record (DNS-only) + SlowDNS NS record ဆောက်/ပြင် (idempotent)၊ domain set + Let's Encrypt cert ထုတ်။ CLI: `CF_API_TOKEN=... menu cf-setup DOMAIN [IP] [--dry-run]`
 
@@ -182,18 +184,18 @@ menu proto-install dt-proxy
 [ 5] 🔒 Install SSL Tunnel (Port 444)               [ 6] 🗑️ Uninstall SSL Tunnel
 [ 7] 📡 Install/View DNSTT (Port 53)                [ 8] 🗑️ Uninstall DNSTT
 [ 9] 🦅 Install Websockets Proxy (Select Version)   [10] 🗑️ Uninstall Websockets Proxy
-[11] 🌐 Install/Manage Nginx Proxy (8880)
+[11] 🌐 Install/Manage Nginx Proxy (80/443)
 [16] 🛡️ Install ZiVPN (UDP 5667)                   [17] 🗑️ Uninstall ZiVPN
-[22] 🚀 Install HCR Server (Port 8445)              [23] 🗑️ Uninstall HCR Server
+[22] 🚀 Install HCR Server (Port 8080)              [23] 🗑️ Uninstall HCR Server
 [18] 🛡️ Install Psiphon Server                     [19] 🗑️ Uninstall Psiphon Server
-[20] 🛡️ Install OpenVPN Server (UDP 1194 + TCP 7505) [21] 🗑️ Uninstall OpenVPN Server
+[20] 🛡️ Install OpenVPN Server (UDP 1194 default)   [21] 🗑️ Uninstall OpenVPN Server
 --- 💻 MANAGEMENT PANELS ---
 [12] 💻 Install X-UI Panel                          [13] 🗑️ Uninstall X-UI Panel
 [14] 💻 Install 3X-UI Panel                         [15] 🗑️ Uninstall 3X-UI Panel
 [ 0] ↩️ Return to Main Menu
 ```
 
-Port ကွာတဲ့နေရာပဲ ညှိထားတယ်: Nginx 8880 (အခြား manager က 80/443), HCR 8445 (အခြား manager က 8080 — ကိုယ်တွေဆီ DT Proxy က 8080 သုံးနေလို့), OpenVPN UDP 1194 + TCP 7505 (အခြား manager က UDP 1194 ပဲ default)။ DT Proxy က protocol menu ထဲ မပါဘူး — main menu [13] DT Proxy Manager သီးသန့် (အခြား manager ပုံစံအတိုင်း [1] Install / [2] Info / [3] Uninstall / [0] Return)။
+Port/default တွေကို အခြား manager ပုံစံအတိုင်း ညှိထားတယ်: Nginx **80/443** (any-port forward — အပေါ်က လုံခြုံမှု သတိပေးချက် ကြည့်ပါ), HCR **8080 + TLS off default**, OpenVPN **UDP 1194 default** (TCP 7505 က ရွေးချယ်ခွင့်) + OpenVPN Payload Proxy **2053 default**။ Port ပြည့်နေရင် install ချိန် custom port ရွေးလို့ရတယ်။ DT Proxy က protocol menu ထဲ မပါဘူး — main menu [13] DT Proxy Manager သီးသန့် (အခြား manager ပုံစံအတိုင်း [1] Install / [2] Info / [3] Uninstall / [0] Return)။ Main menu မှာ **[24] More Tools က hidden** (မပြဘူး၊ `24` ရိုက်မှ ဝင်ရ)၊ **Auto Execution က install အသစ်မှာ default Disabled** (menu [23] ကနေ ကိုယ်တိုင် ON ရမယ်)။
 
 ### Install လုံခြုံမှု ပြင်ဆင်ချက်များ
 
@@ -201,13 +203,13 @@ Port ကွာတဲ့နေရာပဲ ညှိထားတယ်: Nginx 888
 - **Disk-space pre-check** — အခြား manager X-UI installer က official script run လို့ system update 955M ဆွဲပြီး disk 191M free ကို 0 ဖြစ်သွားခဲ့တယ်။ Illumoria မှာ install မစခင် disk free ပြပြီး panel ဆို 300MB အောက်, protocol ဆို 100MB အောက် ဆိုရင် ဘာမှ မပြောင်းဘဲ abort လုပ်တယ်။ Panel တွေကို official release tarball ပဲ ဆွဲတယ် — upstream install script / system update လုံးဝ မrun ဘူး။
 - **Uninstall သန့်ရှင်းမှု** — အခြား manager udp-custom/ZiVPN uninstaller တွေက iptables DNAT rule တွေ ချန်ခဲ့တယ်။ Illumoria uninstall က ကိုယ်ဖန်တီးထားတဲ့ iptables rule (OpenVPN NAT/FORWARD) ကို ဖျက်ပြီး၊ port ပိတ်သွားတာ စစ်ပြီး၊ NAT leftover ရှိမရှိ report ပြတယ် (ကိုယ်မဖန်တီးတဲ့ rule ကိုတော့ မထိဘဲ သတိပေးရုံပဲ)။
 - **X-UI vs 3X-UI သီးသန့်** — menu [12]/[14] ခွဲထားပြီး status သီးသန့် ပြတယ် (Active / Inactive / Not Installed)။ နှစ်ခုလုံး `/usr/local/x-ui` + `x-ui.service` မျှသုံးလို့ တစ်ခုရှိနေရင် နောက်တစ်ခုကို ဘာမှ မပြောင်းဘဲ ငြင်းတယ်။ ရှိပြီးသား panel က 3X-UI အဖြစ် မှတ်တယ် (`/etc/illumoria-manager/panel.json`)။
-- **Mode ရွေးချယ်မှုတွေ** — Websockets install မှာ WS 80 / WSS 8443 / Both ရွေးရ (အခြား manager version select ပုံစံ၊ ကိုယ်ပိုင် implementation), OpenVPN မှာ UDP / TCP / Both (default Both), HCR မှာ TLS on/off (default on), DNSTT Install/View က NS domain + pubkey + DoH resolver မှတ်ချက် ပြတယ်။
-- **Nginx allowlist ဆက်ထား** — အခြား manager က `/<port>/` နဲ့ localhost port အားလုံး forward ပေးတယ်။ Illumoria က allowlist (22/80/443/444/2222/8080/8443/8445) ပဲ ပေးပြီး ကျန်တာ 403 — ပိုလုံခြုံလို့ ဒီအတိုင်း ဆက်ထားတယ်။
+- **Mode ရွေးချယ်မှုတွေ** — Websockets install မှာ WS 80 / WSS 8443 / Both ရွေးရ (အခြား manager version select ပုံစံ၊ ကိုယ်ပိုင် implementation), OpenVPN မှာ UDP / TCP / Both (**default UDP only**), HCR မှာ TLS on/off (**default off**, port 8080), DNSTT Install/View က NS domain + pubkey + DoH resolver မှတ်ချက် ပြတယ်။
+- **Nginx any-port forward** — အခြား manager ပုံစံအတိုင်း `/<port>/` နဲ့ localhost port အားလုံးကို forward ပေးတယ် (allowlist မရှိတော့ဘူး), default listen က 80/443။ ⚠️ **လုံခြုံမှု သတိပေးချက်**: local service အားလုံး အပြင်က လှမ်းထိနိုင်လို့ မလိုရင် မတင်ပါနဲ့၊ တင်ထားရင် local service တွေကို password/firewall နဲ့ ကာထားပါ။
 
 ### Phase B ကန့်သတ်ချက်
 
 - **X-UI panel ကို BG ပေါ် live install မစမ်းထားဘူး** — BG မှာ 3X-UI Active ရှိနေလို့ conflict guard က ငြင်းတာကိုပဲ စမ်းထားတယ် (code path + status detection ကို local mock test နဲ့ စစ်ထားတယ်)။ X-UI တကယ် တင်ချင်ရင် 3X-UI ကို အရင် uninstall လုပ်ရမယ်။
-- Mode marker တွေ: `/etc/illumoria-manager/ws-proxy/mode`, `openvpn/mode`, `hcr/mode` — marker မရှိရင် default (WS both, OpenVPN both, HCR TLS on) လို့ မှတ်တယ်။
+- Mode marker တွေ: `/etc/illumoria-manager/ws-proxy/mode`, `openvpn/mode`, `hcr/mode` — install အသစ် default က WS both, OpenVPN UDP only, HCR TLS off (port 8080) ဖြစ်တယ်။
 
 ## Feature ဖြည့်စွက်မှု (v0.8.0)
 

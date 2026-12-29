@@ -1,7 +1,7 @@
 import getpass, os, re, shutil, subprocess, sys, tempfile, time, unicodedata
 from . import backup, db, license as lic, phase4, protocols, quota, system, tools, users
 
-VERSION = "v1.0.0"
+VERSION = "v1.1.0"
 # old color name -> theme role
 _ROLE = {"purple": "banner", "cyan": "title", "yellow": "accent",
          "green": "menu", "red": "error", "blue": "line", "dim": "dim"}
@@ -50,10 +50,15 @@ def header():
     print(c("cyan", _center("PREMIUM SSH & VPN SERVICES", width)))
     print(c("yellow", _center("Developed by: Illumoria \U0001F1F2\U0001F1F2", width)))
     print(c("purple", "-" * width))
-    print(c("orange", "Version") + "        : " + c("green", VERSION + " (Own Build)"))
+    print(_center(c("orange", "Version: ") + c("green", VERSION), width))
     _lic = lic.header_line()
     _lab, _, _val = _lic.partition(":")
-    print(c("orange", _lab.strip()) + " : " + c("green", _val.strip()))
+    _val = _val.strip()
+    # "DATE (Verified, N days left)" -> "DATE (Verified) (N days left)"
+    _val = re.sub(r"\(Verified, (\d+ days? left)\)",
+                  r"(Verified) (\1)", _val)
+    print(_center(c("orange", "System License Expiry : ")
+                  + c("green", _val), width))
     if lic.read_only():
         print(c("yellow", "⚠️ License expired — READ-ONLY grace (%d day(s) left). "
                 "View only; press L in main menu to activate a new key. "
@@ -293,40 +298,153 @@ def bandwidth_flow():
             i, u["username"], system.fmt_bytes(u["used_bytes"]), quota_s,
             pct, system.fmt_expiry(u["expires_at"])))
 
-def banner_flow():
-    print(phase4.banner_status())
-    cur = tools.load_config().get("banner_text", "")
-    if cur:
-        print("Current banner text preview:")
-        for line in cur.splitlines():
-            print("  | " + line)
-    if _ro_blocked(): return
-    style = ask("Style classic/minimal/boxed (blank to cancel)", "")
-    if not style:
-        print("Cancelled."); return
-    mode = ask("Banner text: [1] one line  [2] paste multiline  [0] cancel", "1")
-    if mode == "0":
-        print("Cancelled."); return
-    if mode == "2":
-        print("Paste banner lines, finish with a line containing only .")
-        lines = []
-        while True:
-            try:
-                line = input()
-            except (EOFError, KeyboardInterrupt):
-                break
-            if line.strip() == ".":
-                break
-            lines.append(line)
-        text = "\n".join(lines)
+def _banner_state():
+    cfg = tools.load_config()
+    dynamic = bool(cfg.get("banner_dynamic_enabled", True))
+    style = cfg.get("banner_style", "classic")
+    dyn_style = cfg.get("banner_dynamic_style") or \
+        (style if style != "minimal" else "classic")
+    text = cfg.get("banner_text", "") or ""
+    return dynamic, dyn_style, text
+
+def _banner_save(dynamic, dyn_style, text):
+    """Persist dynamic on/off + desired style, then apply through
+    phase4.set_banner (login-shell banner.txt). Disabled dynamic =
+    minimal header; manual text is the custom banner text."""
+    cfg = tools.load_config()
+    cfg["banner_dynamic_enabled"] = bool(dynamic)
+    cfg["banner_dynamic_style"] = dyn_style
+    tools.save_config(cfg)
+    phase4.set_banner(dyn_style if dynamic else "minimal", text)
+
+def _banner_preview():
+    dynamic, dyn_style, text = _banner_state()
+    username = ask("Username for preview (blank = sample user)", "")
+    u = db.get_user(username) if username else None
+    if username and not u:
+        print(c("yellow", "User %s not found — sample preview." % username))
+    name = u["username"] if u else (username or "sampleuser")
+    style = dyn_style if dynamic else "minimal"
+    if not dynamic:
+        print(c("yellow", "(Dynamic banner Disabled — minimal header)"))
+    if style == "minimal":
+        print("ILLUMORIA SSH & VPN")
+        for line in text.splitlines():
+            print(line)
+    elif style == "boxed":
+        print("+" + "-" * 50 + "+")
+        print("|        ILLUMORIA SSH & VPN SERVICES         |")
+        for line in text.splitlines():
+            print("| " + line[:48].ljust(48) + " |")
+        print("+" + "-" * 50 + "+")
     else:
-        text = ask("Custom banner text line", cur)
-    print("Preview:")
-    for line in (text or "").splitlines() or ["(empty)"]:
-        print("  | " + line)
-    if ask("Save banner? (y/n)", "y").lower() not in ("y", "yes"):
-        print("Cancelled."); return
-    print(c("green", "✅ " + phase4.set_banner(style, text)))
+        print("=" * 52)
+        print("        ILLUMORIA SSH & VPN SERVICES")
+        for line in text.splitlines():
+            print("        " + line[:44])
+        print("=" * 52)
+    print(" User            : %s" % name)
+    if u:
+        print(" Expiry Date     : %s" % system.fmt_expiry(u["expires_at"]))
+        if u["quota_gb"]:
+            print(" Quota Remaining : %s / %.1f GB" % (
+                system.fmt_bytes(max(0, u["quota_gb"] * 1024 ** 3
+                                     - u["used_bytes"])), u["quota_gb"]))
+        else:
+            print(" Quota Remaining : Unlimited")
+        print(" Active Sessions : ? / %s" % u["conn_limit"])
+    print("=" * 52)
+    print(" Connected. Keep this session open while tunneling.")
+
+def banner_flow():
+    while True:
+        dynamic, dyn_style, text = _banner_state()
+        header()
+        print()
+        section("\u2699\ufe0f  SSH BANNER CONFIG")
+        print(item(1, "Enable Dynamic Login Banner (%s)"
+                   % ("Enabled" if dynamic else "Disabled")))
+        print(item(2, "Disable Dynamic Login Banner"))
+        print(item(3, "Set/Edit Manual Paste Banner (%s)"
+                   % ("Enabled" if text.strip() else "Disabled")))
+        print(item(4, "View Manual Banner"))
+        print(item(5, "Remove Manual Banner"))
+        print(item(6, "Preview Dynamic Banner (per user)"))
+        print(item(0, "Return"))
+        choice = prompt()
+        if choice == "0":
+            return
+        elif choice == "1":
+            if _ro_blocked():
+                pass
+            elif dynamic:
+                print(c("green", "\u2705 Dynamic Login Banner already Enabled"))
+            else:
+                _banner_save(True, dyn_style, text)
+                print(c("green", "\u2705 Dynamic Login Banner Enabled"))
+            pause()
+        elif choice == "2":
+            if _ro_blocked():
+                pass
+            elif not dynamic:
+                print(c("yellow", "Dynamic Login Banner already Disabled"))
+            else:
+                _banner_save(False, dyn_style, text)
+                print(c("green", "\u2705 Dynamic Login Banner Disabled"))
+            pause()
+        elif choice == "3":
+            if _ro_blocked():
+                pause(); continue
+            style = ask("Style classic/minimal/boxed (blank = keep %s)"
+                        % dyn_style, "")
+            if style and style not in phase4.BANNER_STYLES:
+                print(c("red", "Unknown banner style: %s" % style))
+                pause(); continue
+            print("Paste banner lines, finish with a line containing only .")
+            lines = []
+            while True:
+                try:
+                    line = input()
+                except (EOFError, KeyboardInterrupt):
+                    break
+                if line.strip() == ".":
+                    break
+                lines.append(line)
+            new_text = "\n".join(lines)
+            if not new_text.strip():
+                print("Cancelled."); pause(); continue
+            print("Preview:")
+            for line in new_text.splitlines():
+                print("  | " + line)
+            if ask("Save banner? (y/n)", "y").lower() not in ("y", "yes"):
+                print("Cancelled."); pause(); continue
+            _banner_save(dynamic, style or dyn_style, new_text)
+            print(c("green", "\u2705 Manual Paste Banner saved (Enabled)"))
+            pause()
+        elif choice == "4":
+            if text.strip():
+                print("Manual Banner:")
+                for line in text.splitlines():
+                    print("  | " + line)
+            else:
+                print(c("yellow", "No Manual Banner set (Disabled)."))
+            pause()
+        elif choice == "5":
+            if _ro_blocked():
+                pass
+            elif not text.strip():
+                print(c("yellow", "No Manual Banner to remove."))
+            elif ask("Remove Manual Banner? (y/n)", "n").lower() \
+                    in ("y", "yes"):
+                _banner_save(dynamic, dyn_style, "")
+                print(c("green", "\u2705 Manual Banner removed"))
+            else:
+                print("Cancelled.")
+            pause()
+        elif choice == "6":
+            _banner_preview(); pause()
+        else:
+            print(c("red", "Invalid option"))
 
 def cf_flow():
     if _ro_blocked(): return
@@ -362,15 +480,29 @@ def anti_torrent_flow():
     _safe(lambda: tools.anti_torrent_set(onoff.lower().startswith("y")), do_pause=False)
 
 def auto_reboot_flow():
-    cfg = tools.load_config()
-    ar = cfg["auto_reboot"]
-    print("Auto-Reboot Task: %s" % (("ON " + ar["time"]) if ar["enabled"] else "OFF"))
-    if _ro_blocked(): return
-    onoff = ask("Enable auto reboot? (y/n, blank to cancel)", "")
-    if not onoff:
-        print("Cancelled."); return
-    when = ask("Daily time HH:MM", ar["time"])
-    _safe(lambda: tools.auto_reboot_set(onoff.lower().startswith("y"), when), do_pause=False)
+    while True:
+        enabled = bool(tools.load_config()["auto_reboot"]["enabled"])
+        header()
+        print()
+        section("\u2699\ufe0f  AUTO-REBOOT TASK")
+        print("Current Status: %s" % ("Enabled" if enabled else "Disabled"))
+        print(item(1, "Enable Daily Reboot (00:00 midnight)"))
+        print(item(2, "Disable Auto-Reboot"))
+        print(item(0, "Return"))
+        choice = prompt()
+        if choice == "0":
+            return
+        elif choice == "1":
+            if not _ro_blocked():
+                _safe(lambda: tools.auto_reboot_set(True, "00:00"),
+                      do_pause=False)
+            pause()
+        elif choice == "2":
+            if not _ro_blocked():
+                _safe(lambda: tools.auto_reboot_set(False), do_pause=False)
+            pause()
+        else:
+            print(c("red", "Invalid option"))
 
 def backup_flow():
     print(c("green", "✅ Backup: " + backup.create_backup()))
@@ -746,16 +878,22 @@ def _install_opts(name):
     """single-screen install prompts. Returns opts dict, or None to cancel.
     Blank = labelled default, 0 = cancel."""
     if name == "ws-proxy":
-        print("Select Websockets Proxy version (own implementation):")
-        print(item(1, "illumoria-proxy-v1 (header target port, custom listen port(s))"))
-        print(item(2, "legacy (WS/WSS -> SSH 22 only)"))
+        print("Select Websockets Proxy version:")
+        print(item(1, "v1.2-RustFast"))
+        print(item(2, "v1"))
+        print(item(3, "v0-WebSockets"))
         print(item(0, "Cancel"))
         vsel = ask("Enter version number", "1")
         if vsel == "0":
             return None
-        if vsel not in ("1", "2"):
+        if vsel not in ("1", "2", "3"):
             print(c("red", "Invalid option")); return None
-        version = "v1" if vsel == "1" else "legacy"
+        # Backend engines: v1 (header target port) | legacy (SSH only).
+        # v1.2-RustFast/v1 both run the own v1 engine (no Rust binary
+        # bundled); v0-WebSockets is the legacy engine.
+        version = "legacy" if vsel == "3" else "v1"
+        if vsel == "1":
+            print(c("dim", "(v1.2-RustFast runs the own v1 engine)"))
         print("Select mode:")
         print(item(1, "WS only"))
         print(item(2, "WSS only (TLS)"))
@@ -806,7 +944,7 @@ def _install_opts(name):
         print(item(2, "TCP only"))
         print(item(3, "UDP + TCP"))
         print(item(0, "Cancel"))
-        sel = ask("Enter protocol number", "3")
+        sel = ask("Enter protocol number", "1")
         modes = {"1": "udp", "2": "tcp", "3": "both"}
         if sel == "0":
             return None
@@ -828,7 +966,7 @@ def _install_opts(name):
         p = _ask_port("Enter HCR server port", protocols.hcr_port())
         if p is None:
             return None
-        tls = _ask_yn("Enable TLS? (y/n, 0 to cancel)", "y")
+        tls = _ask_yn("Enable TLS? (y/n, 0 to cancel)", "n")
         if tls is None:
             return None
         return {"port": p, "tls": tls}
@@ -840,7 +978,7 @@ def _install_opts(name):
         print(item(1, "SSH (port 22)"))
         print(item(2, "V2Ray/custom backend port"))
         print(item(0, "Cancel"))
-        sel = ask("Enter your choice", "1")
+        sel = ask("Enter your choice", "2")
         if sel == "0":
             return None
         if sel == "1":
@@ -866,7 +1004,7 @@ def _install_opts(name):
         passwords = [x.strip() for x in pw.split(",") if x.strip()]
         rng = "all UDP" if name == "udp-custom" else "UDP 6000-19999"
         dnat = _ask_yn("Enable DNAT (%s -> relay, shadows other UDP "
-                       "services)? (y/n, 0 to cancel)" % rng, "n")
+                       "services)? (y/n, 0 to cancel)" % rng, "y")
         if dnat is None:
             return None
         return {"passwords": passwords, "dnat": dnat}
@@ -994,9 +1132,9 @@ def _nginx_manage():
         pause()
 
 # (number, emoji, label, protocol name, verb) in exact reference manager
-# v1.0.10 screen order (Phase A test log): 1-11, 16/17 ZiVPN, 22/23
-# HCR, 18-21 Psiphon/OpenVPN, panels 12-15 last. Ports adapted where
-# ours differ: Nginx 8880, HCR 8445 (DT uses 8080), OpenVPN 1194+7505.
+# v1.0.17 screen order (France live findings): 1-11, 16/17 ZiVPN, 22/23
+# HCR, 18-21 Psiphon/OpenVPN, 24/25 OpenVPN Payload Proxy, panels
+# 12-15 last. HCR/OpenVPN/Psiphon ports in labels are dynamic.
 # DT Proxy is NOT here — it lives on main menu [13], like reference.
 _PROTOCOL_ROWS = [
     (1, "\U0001F680", "Install badvpn (UDP 7300)", "badvpn", "install"),
@@ -1009,15 +1147,17 @@ _PROTOCOL_ROWS = [
     (8, "\U0001F5D1\uFE0F", "Uninstall DNSTT", "dnstt", "uninstall"),
     (9, "\U0001F985", "Install Websockets Proxy (Select Version)", "ws-proxy", "install"),
     (10, "\U0001F5D1\uFE0F", "Uninstall Websockets Proxy", "ws-proxy", "uninstall"),
-    (11, "\U0001F310", "Install/Manage Nginx Proxy (8880)", "nginx", "manage"),
+    (11, "\U0001F310", "Install/Manage Nginx Proxy (80/443)", "nginx", "manage"),
     (16, "\U0001F6E1\uFE0F", "Install ZiVPN (UDP 5667)", "zivpn", "install"),
     (17, "\U0001F5D1\uFE0F", "Uninstall ZiVPN", "zivpn", "uninstall"),
-    (22, "\U0001F680", "Install HCR Server (Port 8445)", "hcr", "install"),
+    (22, "\U0001F680", "Install HCR Server (Port 8080)", "hcr", "install"),
     (23, "\U0001F5D1\uFE0F", "Uninstall HCR Server", "hcr", "uninstall"),
     (18, "\U0001F6E1\uFE0F", "Install Psiphon Server", "psiphon", "install"),
     (19, "\U0001F5D1\uFE0F", "Uninstall Psiphon Server", "psiphon", "uninstall"),
-    (20, "\U0001F6E1\uFE0F", "Install OpenVPN Server (UDP 1194 + TCP 7505)", "openvpn", "install"),
+    (20, "\U0001F6E1\uFE0F", "Install OpenVPN Server (UDP 1194)", "openvpn", "install"),
     (21, "\U0001F5D1\uFE0F", "Uninstall OpenVPN Server", "openvpn", "uninstall"),
+    (24, "\U0001F6E1\uFE0F", "Install OpenVPN Payload Proxy (Port 2053)", "ovpn-payload", "install"),
+    (25, "\U0001F5D1\uFE0F", "Uninstall OpenVPN Payload Proxy", "ovpn-payload", "uninstall"),
 ]
 _PANEL_ROWS = [
     (12, "\U0001F4BB", "Install X-UI Panel", "x-ui", "install"),
@@ -1025,6 +1165,29 @@ _PANEL_ROWS = [
     (14, "\U0001F4BB", "Install 3X-UI Panel", "3x-ui", "install"),
     (15, "\U0001F5D1\uFE0F", "Uninstall 3X-UI Panel", "3x-ui", "uninstall"),
 ]
+
+def _psiphon_label(row):
+    """'Install Psiphon Server (\U0001F1FA\U0001F1F8 US, OSSH 8443)' when the
+    installed location/OSSH port are known, else the plain label."""
+    if not row or not row.get("installed"):
+        return "Install Psiphon Server"
+    try:
+        loc = protocols.psiphon_location()
+    except Exception:
+        loc = None
+    try:
+        ossh = (protocols.psiphon_ports() or {}).get("ossh")
+    except Exception:
+        ossh = None
+    if loc and len(loc) == 2 and loc.isalpha() and ossh:
+        return "Install Psiphon Server (%s %s, OSSH %d)" % (
+            _flag(loc.upper()), loc.upper(), ossh)
+    if loc and len(loc) == 2 and loc.isalpha():
+        return "Install Psiphon Server (%s %s)" % (
+            _flag(loc.upper()), loc.upper())
+    if ossh:
+        return "Install Psiphon Server (OSSH %d)" % ossh
+    return "Install Psiphon Server"
 
 def protocol_menu():
     """reference-style single column, header repeated, status
@@ -1038,14 +1201,20 @@ def protocol_menu():
         width = min(term_width(), 78)
         print(c("orange", "  --- TUNNELLING PROTOCOLS---"))
         for num, emoji, label, name, verb in _PROTOCOL_ROWS:
-            label = label.replace("8880", str(protocols.nginx_port())) \
-                         .replace("8445", str(protocols.hcr_port())) \
-                         .replace("1194", str(protocols.openvpn_udp_port())) \
-                         .replace("7505", str(protocols.openvpn_tcp_port())) \
-                         .replace("(Port 444)", "(Port %d)" % protocols.ssl_port())
+            if name == "hcr":
+                label = label.replace("8080", str(protocols.hcr_port()))
+            elif name == "openvpn":
+                label = label.replace(
+                    "1194", str(protocols.openvpn_udp_port()))
+            elif name == "ssl-tunnel":
+                label = label.replace(
+                    "(Port 444)", "(Port %d)" % protocols.ssl_port())
+            elif name == "psiphon" and verb == "install":
+                label = _psiphon_label(status.get(name))
             line = " " + c("cyan", "[%2d ]" % num) + " " + emoji + " " + c("green", label)
             if verb in ("install", "manage"):
-                state = "(Active)" if status[name]["active"] else "(Inactive)"
+                state = ("(Active)" if (status.get(name) or {}).get("active")
+                         else "(Inactive)")
                 line = _pad(line, width - len(state)) + c("grey", state)
             print(line)
         print(c("orange", "  --- \U0001F4BB MANAGEMENT PANELS ---"))
@@ -1081,11 +1250,10 @@ def dt_proxy_menu():
         row = next(r for r in protocols.status() if r["name"] == "dt-proxy")
         state = ("Active" if row["active"] else
                  "Inactive" if row["installed"] else "Not Installed")
-        section("\U0001F680 DT Proxy Management (%s)" % state)
-        print("Port: %s" % row["ports"])
-        print(item(1, "\U0001F680 Install DT Proxy (Port 8080)"))
-        print(item(2, "\u25B6\uFE0F Launch DT Proxy Management Menu"))
-        print(item(3, "\U0001F5D1\uFE0F Uninstall DT Proxy"))
+        section("DT Proxy Management (%s)" % state)
+        print(item(1, "Install DT Tunnel (Mod + Proxy)"))
+        print(item(2, "Launch DT Tunnel Management Menu"))
+        print(item(3, "Uninstall DT Tunnel (Mod + Proxy)"))
         print(item(0, "\u21A9\uFE0F  Return to Main Menu"))
         choice = prompt()
         if choice == "0":
@@ -1103,8 +1271,8 @@ def _dt_manage():
     while True:
         print(protocols.info("dt-proxy"))
         active = protocols.service_active("illumoria-dt-proxy")
-        print(item(1, "🛑 Stop DT Proxy" if active else "▶️ Start DT Proxy"))
-        print(item(2, "🔄 Restart DT Proxy"))
+        print(item(1, "🛑 Stop DT Tunnel" if active else "▶️ Start DT Tunnel"))
+        print(item(2, "🔄 Restart DT Tunnel"))
         print(item(0, "↩️  Return"))
         choice = prompt()
         if choice == "0":
@@ -1151,7 +1319,7 @@ def user_menu():
         elif choice == "10":
             config_flow(); pause()
         elif choice == "11":
-            banner_flow(); pause()
+            banner_flow()
         else:
             print(c("red", "Invalid option"))
 
@@ -1282,7 +1450,7 @@ def system_menu():
                 print("Saved: " + logmod.export(which, level, search or None))
             pause()
         elif choice == "10":
-            auto_reboot_flow(); pause()
+            auto_reboot_flow()
         elif choice == "11":
             names = list(tools.THEMES)
             for i, name in enumerate(names, 1):
@@ -1374,8 +1542,8 @@ _FLOW_TITLES = {
     "5": "👤 UNLOCK USER ACCOUNT", "6": "👤 EDIT USER DETAILS",
     "7": "👤 LIST MANAGED USERS", "8": "👤 GENERATE CLIENT CONFIG",
     "9": "👤 CREATE TRIAL ACCOUNT", "10": "👤 VIEW USER BANDWIDTH",
-    "11": "👤 BULK CREATE USERS", "14": "🌐 TRAFFIC MONITOR",
-    "15": "🌐 BLOCK TORRENT (ANTI-P2P)", "16": "⚙️  CLOUDFLARE DOMAIN",
+    "11": "👤 BULK CREATE USERS", "14": "🌐 TRAFFIC MONITOR (LITE)",
+    "15": "🌐 BLOCK TORRENT (ANTI-P2P)", "16": "⚙️  CLOUDFLARE FREE DOMAIN",
     "17": "⚙️  SSH BANNER CONFIG", "18": "⚙️  AUTO-REBOOT TASK",
     "19": "⚙️  BACKUP USER DATA", "20": "⚙️  RESTORE USER DATA",
     "21": "⚙️  CLEANUP EXPIRED USERS", "22": "⚙️  UPDATE SCRIPT",
@@ -1401,18 +1569,19 @@ def _single_screen_menu():
         print()
         section("🌐 VPN & PROTOCOLS")
         two_col([
-            ((12, "Protocol Manager"), (14, "Traffic Monitor")),
+            ((12, "Protocol Manager"), (14, "Traffic Monitor (Lite)")),
             ((13, "DT Proxy Manager"), (15, "Block Torrent (Anti-P2P)")),
         ])
         print()
         section("⚙️  SYSTEM SETTINGS")
-        auto_exec = "ON" if auto_execution_status() else "OFF"
+        auto_exec = "Enabled" if auto_execution_status() else "Disabled"
         two_col([
-            ((16, "CloudFlare Domain"), (19, "Backup User Data")),
+            ((16, "CloudFlare Free Domain"), (19, "Backup User Data")),
             ((17, "SSH Banner Config"), (20, "Restore User Data")),
             ((18, "Auto-Reboot Task"), (21, "Cleanup Expired Users")),
-            ((22, "Update Script"), (23, "Auto Execution (%s)" % auto_exec)),
-            ((24, "More Tools"), None),
+            ((22, "Update Script"), None),
+            ((23, "Auto Execution (%s)" % auto_exec), None),
+            # [24] More Tools hidden (action kept in _main_actions)
         ])
         print()
         section("🔥 DANGER ZONE", color="red")
@@ -1433,11 +1602,11 @@ def _single_screen_menu():
                 return
             pause()
         elif choice in actions:
-            if choice not in ("12", "13", "24"):
+            if choice not in ("12", "13", "17", "18", "24"):
                 print()
                 section(_FLOW_TITLES.get(choice, "ILLUMORIA MANAGER"))
             actions[choice]()
-            if choice not in ("12", "13", "24"):
+            if choice not in ("12", "13", "17", "18", "24"):
                 pause()
         else:
             print(c("red", "Invalid option"))

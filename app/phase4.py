@@ -109,6 +109,54 @@ def _ssh_ports(listening_ports=None, ports_conf="/etc/ssh/sshd_config.d/illumori
     return [22] if (22, "tcp") in listening_ports or not listening_ports else \
         sorted(p for p, proto in listening_ports if proto == "tcp" and p in (22, 2222, 443)) or [22]
 
+def _marker_text(base, relpath):
+    try:
+        return open(os.path.join(base, relpath)).read().strip() or None
+    except OSError:
+        return None
+
+def _marker_port(base, relpaths):
+    """Port from the first existing marker file under base, else None."""
+    for rel in relpaths:
+        raw = _marker_text(base, rel)
+        if raw and raw.isdigit() and 1 <= int(raw) <= 65535:
+            return int(raw)
+    return None
+
+def _api_port(protocols, names):
+    """Port from the first protocols.<name>() that exists, else None.
+    Lets client config follow newer protocol APIs without hard-requiring
+    them (e.g. ovpn_payload_port added with the payload proxy)."""
+    for name in names:
+        fn = getattr(protocols, name, None)
+        if callable(fn):
+            try:
+                p = int(fn())
+            except Exception:
+                continue
+            if 1 <= p <= 65535:
+                return p
+    return None
+
+def _row_ports(status_rows, names):
+    """TCP ports named in active status rows, e.g. '80/tcp,443/tcp'."""
+    ports = []
+    for r in status_rows or []:
+        if r.get("name") in names and r.get("active"):
+            for m in re.finditer(r"(\d+)(?:/tcp)?\b", str(r.get("ports") or "")):
+                p = int(m.group(1))
+                if 1 <= p <= 65535 and p not in ports:
+                    ports.append(p)
+    return ports
+
+def _live_tcp(candidates, listening_ports):
+    """Candidate ports (deduped, order kept) that are actually listening."""
+    live = []
+    for p in candidates:
+        if p and p not in live and (p, "tcp") in listening_ports:
+            live.append(p)
+    return live
+
 def _psiphon_entry(base=None):
     """Decoded server entry text, or None if file missing/unreadable."""
     path = os.path.join(base or BASE, "psiphon", "server-entry.dat")
@@ -201,27 +249,100 @@ def client_config(username, password=None, save=True, status_rows=None,
             "   Note      : use DoH resolver (Google/Cloudflare) if carrier blocks DNS UDP",
             "   SSH host  : %s port %d" % (domain, protocols.dnstt_backend_port()),
         ]
+    # OpenVPN: UDP is the default transport (Channel404 parity); TCP is
+    # the optional/fallback transport the payload proxies target.
+    ovpn_udp = protocols.openvpn_udp_port()
+    ovpn_tcp = protocols.openvpn_tcp_port()
     ovpn = []
-    if up("openvpn", protocols.openvpn_udp_port(), "udp"):
-        ovpn.append("UDP %d" % protocols.openvpn_udp_port())
-    if up("openvpn", protocols.openvpn_tcp_port()):
-        ovpn.append("TCP %d" % protocols.openvpn_tcp_port())
+    if up("openvpn", ovpn_udp, "udp"):
+        ovpn.append("UDP %d (default)" % ovpn_udp)
+    if up("openvpn", ovpn_tcp):
+        ovpn.append("TCP %d" % ovpn_tcp)
     if ovpn:
-        lines.append(" OpenVPN     : %s %s (client.ovpn UDP+TCP from admin)"
+        lines.append(" OpenVPN     : %s %s (client.ovpn from admin; "
+                     "UDP is the default transport)"
                      % (domain, " / ".join(ovpn)))
+    # OpenVPN Payload Proxy: HTTP payload in front of OpenVPN TCP,
+    # default port 2053 (custom port honoured from marker/API/status).
+    payload_names = ("ovpn-payload", "openvpn-payload",
+                     "ovpn_payload", "payload-proxy")
+    if any(n in active for n in payload_names):
+        cand = [_marker_port(base, ("ovpn-payload/port",
+                                    "openvpn-payload/port",
+                                    "openvpn/payload-port",
+                                    "payload-proxy/port")),
+                _api_port(protocols, ("ovpn_payload_port",
+                                      "openvpn_payload_port",
+                                      "payload_proxy_port"))]
+        cand += _row_ports(status_rows, payload_names) + [2053]
+        live = _live_tcp(cand, listening_ports)
+        if live:
+            pport = live[0]
+            lines += [
+                " OpenVPN Payload Proxy : %s port %d%s"
+                % (domain, pport,
+                   " (default)" if pport == 2053 else " (custom)"),
+                "   Payload   : GET / HTTP/1.1[crlf]Host: %s[crlf]"
+                "Upgrade: websocket[crlf]x-illumoria-port: %d[crlf][crlf]"
+                % (domain, ovpn_tcp),
+                "   Target    : OpenVPN TCP %d (payload proxy is TCP-only; "
+                "plain OpenVPN default is UDP %d)" % (ovpn_tcp, ovpn_udp),
+            ]
     if up("badvpn", 7300):
         lines.append(" BadVPN      : UDP gateway 127.0.0.1:7300 (after SSH connect)")
-    if up("nginx", protocols.nginx_port()) and protocols.installed("nginx"):
-        paths = " ".join("/%d/" % p for p in ssh_ports)
-        lines.append(" Nginx Proxy : %s port %d, payload path %s (SSH)"
-                     % (domain, protocols.nginx_port(), paths))
-    if up("hcr", protocols.hcr_port()):
-        if protocols.hcr_tls():
-            lines.append(" HCR         : %s port %d, SSH+SSL mode, SNI %s"
-                         % (domain, protocols.hcr_port(), domain))
-        else:
-            lines.append(" HCR         : %s port %d, plain SSH tunnel "
-                         "(TLS off, no SNI)" % (domain, protocols.hcr_port()))
+    if "nginx" in active:
+        cand = []
+        nginx_ports_fn = getattr(protocols, "nginx_ports", None)
+        if callable(nginx_ports_fn):
+            try:
+                cand += [int(p) for p in nginx_ports_fn()
+                         if 1 <= int(p) <= 65535]
+            except Exception:
+                pass
+        cand += [_marker_port(base, ("nginx/port",)),
+                 _api_port(protocols, ("nginx_port",)),
+                 _marker_port(base, ("nginx/ssl-port",))]
+        cand += _row_ports(status_rows, ("nginx",))
+        # Parity default listens on 80 + 443: reflect both when they are
+        # the configured/listen ports (never claim 80/443 for nginx just
+        # because some other service holds them).
+        if 80 in cand or 443 in cand:
+            cand += [80, 443]
+        live = _live_tcp(cand, listening_ports)
+        if live:
+            paths = " ".join("/%d/" % p for p in ssh_ports)
+            note = ""
+            if 80 in live and 443 in live:
+                note = " (80 plain / 443 TLS)"
+            elif live == [443]:
+                note = " (TLS)"
+            lines.append(" Nginx Proxy : %s port %s%s, payload path %s "
+                         "(SSH), any-port forward /<port>/"
+                         % (domain, " / ".join(str(p) for p in live),
+                            note, paths))
+    if "hcr" in active:
+        # Parity default: port 8080, TLS off. Candidate order keeps a
+        # custom configured port first, then the 8080 default, then the
+        # legacy 8445 so older installs still show correctly.
+        cand = [_marker_port(base, ("hcr/port",)),
+                _api_port(protocols, ("hcr_port",))]
+        cand += _row_ports(status_rows, ("hcr",)) + [8080, 8445]
+        live = _live_tcp(cand, listening_ports)
+        if live:
+            hport = live[0]
+            mode = _marker_text(base, "hcr/mode")
+            tls = (mode != "plain") if mode else protocols.hcr_tls()
+            if tls:
+                lines.append(" HCR         : %s port %d%s, SSH+SSL mode, "
+                             "SNI %s" % (domain, hport,
+                                         " (default)" if hport == 8080 else "",
+                                         domain))
+            else:
+                lines.append(" HCR         : %s port %d%s, plain SSH tunnel "
+                             "(TLS off by default, no SNI - do not enable "
+                             "SSL/SNI in the app)"
+                             % (domain, hport,
+                                " (default)" if hport == 8080 else ""))
     if up("udp-custom", 36712, "udp"):
         lines.append(" UDP relay   : %s port 36712/udp (own ILLU-UDP1 protocol)" % domain)
     if up("zivpn", 5667, "udp"):
