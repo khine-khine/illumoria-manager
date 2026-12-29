@@ -16,6 +16,7 @@ DEFAULT_TARGET_PORT = 22
 DEFAULT_ALLOW = {22, 2222, 444, 1194, 7505, 8080}
 ALLOW_PORTS = set(DEFAULT_ALLOW)
 LEGACY = False
+LISTEN_PORTS = set()
 BUF = 65536
 DIAL_TIMEOUT = 5
 
@@ -40,7 +41,7 @@ def parse_target_port(head):
         port = int(value)
     except ValueError:
         raise ValueError("bad target port header")
-    if port not in ALLOW_PORTS:
+    if port not in ALLOW_PORTS or port in LISTEN_PORTS:
         raise ValueError("target port not allowlisted: %d" % port)
     return port
 
@@ -252,7 +253,7 @@ def _serve(port, ctx):
         threading.Thread(target=handle, args=(conn,), daemon=True).start()
 
 def main(argv=None):
-    global ALLOW_PORTS, LEGACY
+    global ALLOW_PORTS, LEGACY, LISTEN_PORTS
     args = list(sys.argv[1:] if argv is None else argv)
     ports, cert, key = [], None, None
     i = 0
@@ -274,6 +275,7 @@ def main(argv=None):
             ports.append(int(a)); i += 1
         else:  # legacy positional CERT KEY
             cert, key = a, args[i + 1]; i += 2
+    LISTEN_PORTS = set(ports)
     if not ports:
         raise SystemExit("usage: ws_proxy.py --ports 80[,8080] [--allow 22,1194]")
     ctx = None
