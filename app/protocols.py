@@ -103,7 +103,9 @@ RestartSec=3
 WantedBy=multi-user.target
 """ % (description, after, exec_start, extra))
     run(["systemctl", "daemon-reload"])
-    run(["systemctl", "enable", "--now", name])
+    run(["systemctl", "enable", name])
+    # restart (not just start) so reinstall picks up new code/config
+    run(["systemctl", "restart", name])
 
 def remove_unit(name):
     run(["systemctl", "disable", "--now", name], check=False)
