@@ -59,13 +59,17 @@ export default{async fetch(req,env){
     return json({ok:true,status:"revoked"});
   }
   if((path==="/activate"||path==="/verify")&&req.method==="POST"){
-    const ip=String(body.ip||req.headers.get("CF-Connecting-IP")||"").trim();
+    // Server-side IP only: CF-Connecting-IP is set by Cloudflare and
+    // cannot be spoofed by the client. Body ip is ignored when the
+    // header exists (kept only as local-dev fallback without CF).
+    const cfIp=req.headers.get("CF-Connecting-IP");
+    const ip=String(cfIp||body.ip||"").trim();
     const f=await loadKey(env,body.key);
     if(!f)return signed(env,{ok:false,error:"invalid_key"});
     const rec=f.rec;const st=statusOf(rec);
     if(st!=="active")return signed(env,{ok:false,error:st,status:st,expires_at:rec.expires_at});
     const lockedTo=rec.ip_lock||rec.ip||null;
-    if(lockedTo&&ip&&lockedTo!==ip)return signed(env,{ok:false,error:"ip_mismatch",status:"active",expires_at:rec.expires_at,ip_lock:lockedTo});
+    if(lockedTo&&lockedTo!==ip)return signed(env,{ok:false,error:"ip_mismatch",status:"active",expires_at:rec.expires_at,ip_lock:lockedTo});
     if(path==="/activate"&&!rec.ip){rec.ip=ip||rec.ip_lock||null;rec.activated_at=new Date().toISOString();}
     rec.last_verify=new Date().toISOString();await saveKey(env,f.hash,rec);
     return signed(env,{ok:true,status:"active",expires_at:rec.expires_at,ip:rec.ip,ip_lock:rec.ip_lock||null,note:rec.note});

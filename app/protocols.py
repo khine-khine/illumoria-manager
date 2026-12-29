@@ -247,6 +247,9 @@ def ws_target_ports():
 def nginx_port():
     return _port_marker("nginx/port", 8880)
 
+def nginx_ssl_port():
+    return _port_marker("nginx/ssl-port", 8881)
+
 def hcr_port():
     return _port_marker("hcr/port", 8445)
 
@@ -777,7 +780,7 @@ if [ -f %s/fullchain.pem ]; then
   cat %s/fullchain.pem %s/privkey.pem > $D/stunnel.pem
   chmod 600 $D/stunnel.pem
 fi
-for svc in illumoria-ssl-tunnel illumoria-wss-proxy illumoria-hcr; do
+for svc in illumoria-ssl-tunnel illumoria-wss-proxy illumoria-hcr nginx; do
   systemctl restart $svc 2>/dev/null || true
 done
 """ % (BASE, LE_DIR, LE_DIR, LE_DIR), 0o755)
@@ -806,7 +809,14 @@ done
     out = subprocess.run(["openssl", "x509", "-noout", "-issuer", "-enddate",
                           "-in", LE_DIR + "/fullchain.pem"],
                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True).stdout.strip()
-    return "Let's Encrypt cert for %s installed; auto-renewal + deploy hook set. %s" % (DOMAIN, out.replace("\n", " "))
+    note = ""
+    if installed("nginx"):
+        try:
+            install_nginx()
+            note = " Nginx TLS listener wired on %d." % nginx_ssl_port()
+        except Exception as e:
+            note = " Nginx TLS wiring failed: %s" % e
+    return "Let's Encrypt cert for %s installed; auto-renewal + deploy hook set.%s %s" % (DOMAIN, note, out.replace("\n", " "))
 
 def selfsigned_cert(name):
     """Return (cert, key) paths, generating a self-signed cert once."""
@@ -1095,7 +1105,7 @@ def nginx_grpc_supported():
     except Exception:
         return False
 
-def nginx_config(port=None):
+def nginx_config(port=None, cert=None, ssl_port=None):
     ports = nginx_forward_ports()
     allow = "|".join(str(p) for p in ports)
     grpc = ""
@@ -1116,9 +1126,17 @@ def nginx_config(port=None):
         grpc_send_timeout 86400s;
     }
 """
+    cert = cert if cert is not None else le_cert()
+    tls = ""
+    if cert:
+        tls = ("    listen %d ssl;\n"
+               "    ssl_certificate %s;\n"
+               "    ssl_certificate_key %s;\n"
+               "    ssl_protocols TLSv1.2 TLSv1.3;\n"
+               % (ssl_port or nginx_ssl_port(), cert[0], cert[1]))
     return """server {
     listen %d;
-    server_name %s;
+%s    server_name %s;
     # Default: WebSocket upgrade reverse-proxy to WS proxy :80.
     location / {
         proxy_pass http://127.0.0.1:%d;
@@ -1147,17 +1165,28 @@ def nginx_config(port=None):
         proxy_buffering off;
     }
 %s}
-""" % (port or nginx_port(), DOMAIN, ws_port(),
+""" % (port or nginx_port(), tls, DOMAIN, ws_port(),
        ", ".join(str(p) for p in ports), BASE, allow, grpc, grpc_location)
 
 def install_nginx(port=None):
     apt_install("nginx")
     port = _check_port(port or nginx_port(), "Nginx port")
+    if le_cert():
+        holder = port_holder(nginx_ssl_port())
+        if holder and holder != "nginx":
+            raise RuntimeError(
+                "Nginx TLS port %d already used by %s — change "
+                "nginx/ssl-port marker or free it first"
+                % (nginx_ssl_port(), holder))
     _write_marker("nginx/port", str(port))
     conf = nginx_config(port)
     grpc_note = " + gRPC" if nginx_grpc_supported() else " (no gRPC module)"
     fwd_note = ("dynamic /<port>/ forward allowlist %s%s"
                 % (",".join(str(p) for p in nginx_forward_ports()), grpc_note))
+    if le_cert():
+        fwd_note += ", TLS listener %d (Let's Encrypt)" % nginx_ssl_port()
+    else:
+        fwd_note += ", no TLS listener (no LE cert — Nginx menu [4] SSL)"
     if is_dnf():
         write("/etc/nginx/conf.d/illumoria.conf", conf)
         run(["nginx", "-t"])

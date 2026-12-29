@@ -186,6 +186,29 @@ def mutations_allowed(now=None):
     return state(now) == "valid"
 
 
+_last_online_check = 0.0
+ONLINE_RECHECK_SECONDS = 300
+
+
+def gate(now=None, online=True):
+    """Gate for long-running services (web panel / TG bot).
+
+    Re-evaluated on every call from local state, and re-verified
+    online at most every ONLINE_RECHECK_SECONDS so expiry/revoke
+    takes effect in a running process without a restart.
+    Returns (state, mutations_allowed, read_allowed)."""
+    global _last_online_check
+    now = now if now is not None else _now()
+    if online and now - _last_online_check >= ONLINE_RECHECK_SECONDS:
+        _last_online_check = now
+        try:
+            verify_online()
+        except Exception:
+            pass  # offline: local state/grace decides
+    st = state(now)
+    return st, st == "valid", st in ("valid", "expired-grace")
+
+
 def header_line(now=None):
     data = load()
     if not data:

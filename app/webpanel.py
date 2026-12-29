@@ -6,7 +6,7 @@ HTTPS: uses domain cert if present, else HTTP with warning.
 """
 import hashlib, hmac, html, json, os, secrets, subprocess, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, urlparse
 
 CFG = "/etc/illumoria-manager/webpanel.json"
 UNIT = "/etc/systemd/system/illumoria-webpanel.service"
@@ -88,6 +88,13 @@ def page(lang="en", theme="dark", body=""):
         lang, t["title"], bg, fg, card, t["title"], html.escape(t["note"]),
         theme, theme, theme, lang, lang, body)
 
+def _fmt_expiry(row):
+    ts = row.get("expires_at") or row.get("expiry")
+    try:
+        return time.strftime("%Y-%m-%d", time.gmtime(int(ts)))
+    except Exception:
+        return str(ts or "")
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
@@ -123,18 +130,31 @@ class Handler(BaseHTTPRequestHandler):
                     "<input type=password name=password placeholder='%s'>"
                     "<button>%s</button></form>") % (t["password"], t["login"])
             return self._send(page(lang, theme, body))
-        from . import db, logs as logmod
+        from . import db, license as lic, logs as logmod
+        _st, _mut, _read = lic.gate()
+        if not _read:
+            return self._send(page(lang, theme,
+                "⛔ License %s — panel disabled. Renew via menu." % _st), 403)
+        if path == "/backup" and not _mut:
+            return self._send(page(lang, theme,
+                "⛔ License %s — read-only grace." % _st), 403)
         if path == "/logs":
             level = q.get("level", ["ALL"])[0]
-            body = ("<h2>%s</h2><form><select name=level>"
-                    "<option>ALL<option>ERROR<option>WARN<option>INFO</select>"
-                    "<input name=q placeholder=search><button>Filter</button></form>"
-                    "<pre>%s</pre><a href='/logs/download'>Download</a>") % (
-                t["logs"], html.escape(logmod.report(
-                    "manager", level, q.get("q", [None])[0])))
+            search = q.get("q", [""])[0]
+            opts = "".join(
+                "<option%s>%s" % (" selected" if level == lv else "", lv)
+                for lv in ("ALL", "ERROR", "WARN", "INFO"))
+            body = ("<h2>%s</h2><form><select name=level>%s</select>"
+                    "<input name=q placeholder=search value='%s'>"
+                    "<button>Filter</button></form>"
+                    "<pre>%s</pre><a href='/logs/download?level=%s&q=%s'>"
+                    "Download (filtered)</a>") % (
+                t["logs"], opts, html.escape(search, quote=True),
+                html.escape(logmod.report("manager", level, search or None)),
+                quote(level), quote(search))
             return self._send(page(lang, theme, body))
         if path == "/logs/download":
-            p = logmod.export()
+            p = logmod.export("manager", q.get("level", ["ALL"])[0], q.get("q", [None])[0] or None)
             with open(p, "rb") as f:
                 return self._send(f.read(), ctype="application/octet-stream",
                                   extra={"Content-Disposition":
@@ -150,7 +170,7 @@ class Handler(BaseHTTPRequestHandler):
         trs = "".join(
             "<tr><td>%s</td><td>%s</td><td>%s GB</td><td>%s</td><td>%s</td></tr>" % (
                 html.escape(str(r.get("username", ""))),
-                html.escape(str(r.get("expiry", ""))),
+                html.escape(_fmt_expiry(r)),
                 r.get("quota_gb", 0), r.get("conn_limit", 1),
                 "locked" if r.get("locked") else "active") for r in rows)
         body = ("<h2>%s (%d)</h2><table><tr><th>User<th>Expiry<th>Quota<th>Conn<th>Status</tr>%s</table>"
@@ -182,6 +202,12 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(page(body="❌ wrong password"), 401)
         if not self._authed():
             return self._send("unauthorized", 401)
+        from . import license as lic
+        _st, _mut, _read = lic.gate()
+        if not _mut:
+            return self._send(page(body=
+                "⛔ License %s — mutations blocked (read-only/expired). "
+                "Renew via menu." % _st), 403)
         if path == "/add":
             from . import users
             form = parse_qs(raw.decode(errors="replace"))

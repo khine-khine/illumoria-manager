@@ -123,9 +123,42 @@ def handle(cfg, msg, state):
     if uid not in cfg.get("admins", []):
         return "⛔ Admin only."
     text = (msg.get("text") or "").strip()
-    from . import backup, users
+    from . import backup, license as lic, users
+    # License rechecked per message: expiry/revoke stops mutations in
+    # a running bot (read-only grace still allows /stats).
+    _st, mut_ok, read_ok = lic.gate()
+    is_command = text.startswith("/")
+    if not read_ok and not text.startswith(("/start", "/help")):
+        return "⛔ License %s — bot disabled. Renew via menu." % _st
+    if not mut_ok and (msg.get("document") or (is_command and text.startswith(
+            ("/adduser", "/backup", "/restore", "/confirm-restore")))):
+        return ("⛔ License %s — read-only grace, mutations blocked. "
+                "/stats only." % _st)
+    # Commands and documents BEFORE any wizard flow, so pending state
+    # can never swallow /restore, /confirm-restore or the document.
+    if text.startswith("/cancel"):
+        state.pop(chat, None)
+        return "Cancelled."
+    if text.startswith("/confirm-restore"):
+        pend = state.pop(chat, None)
+        if not pend or "restore" not in pend:
+            return "No pending restore."
+        return backup.restore_backup(pend["restore"])
+    if msg.get("document"):
+        doc = msg["document"]
+        if not doc.get("file_name", "").endswith(".tar.gz"):
+            return "❌ Send a .tar.gz backup file."
+        info = _api(cfg, "getFile", {"file_id": doc["file_id"]})
+        fp = info["result"]["file_path"]
+        url = "https://api.telegram.org/file/bot%s/%s" % (cfg["token"], fp)
+        dest = "/root/" + os.path.basename(doc["file_name"])
+        with urllib.request.urlopen(url, timeout=120) as r, open(dest, "wb") as f:
+            f.write(r.read())
+        os.chmod(dest, 0o600)
+        state[chat] = {"restore": dest, "steps": [], "answers": []}
+        return "⚠️ Restore %s? Send /confirm-restore" % os.path.basename(dest)
     flow = state.get(chat)
-    if flow:
+    if flow and not is_command and "restore" not in flow:
         flow["answers"].append(text)
         steps = flow["steps"]
         if len(flow["answers"]) < len(steps):
@@ -142,7 +175,8 @@ def handle(cfg, msg, state):
     if text.startswith("/start") or text.startswith("/help"):
         return ("# 🤖 Illumoria Manager Bot\n\n"
                 "/adduser — create user\n/stats — server stats\n"
-                "/backup — backup file\n/restore — send backup file to restore")
+                "/backup — backup file\n/restore — send backup file to restore\n"
+                "/cancel — cancel current wizard")
     if text.startswith("/adduser"):
         parts = text.split()
         if len(parts) >= 3:
@@ -163,25 +197,8 @@ def handle(cfg, msg, state):
         send_file(cfg, chat, path, "Illumoria backup")
         return "✅ Backup sent: " + os.path.basename(path)
     if text.startswith("/restore"):
+        state.pop(chat, None)
         return "Send the backup .tar.gz file now (reply with document)."
-    if msg.get("document"):
-        doc = msg["document"]
-        if not doc.get("file_name", "").endswith(".tar.gz"):
-            return "❌ Send a .tar.gz backup file."
-        info = _api(cfg, "getFile", {"file_id": doc["file_id"]})
-        fp = info["result"]["file_path"]
-        url = "https://api.telegram.org/file/bot%s/%s" % (cfg["token"], fp)
-        dest = "/root/" + os.path.basename(doc["file_name"])
-        with urllib.request.urlopen(url, timeout=120) as r, open(dest, "wb") as f:
-            f.write(r.read())
-        os.chmod(dest, 0o600)
-        state[chat] = {"restore": dest, "steps": [], "answers": []}
-        return "⚠️ Restore %s? Send /confirm-restore" % os.path.basename(dest)
-    if text.startswith("/confirm-restore"):
-        pend = state.pop(chat, None)
-        if not pend or "restore" not in pend:
-            return "No pending restore."
-        return backup.restore_backup(pend["restore"])
     return "Unknown command. /help"
 
 def run():

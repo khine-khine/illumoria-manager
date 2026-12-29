@@ -824,3 +824,111 @@ class TestWsProxyV1(unittest.TestCase):
              mock.patch.object(protocols, "port_holder",
                                return_value="nginx"):
             self.assertIsNone(menu._install_opts("ws-proxy"))
+
+
+class TestMustFix20261229(unittest.TestCase):
+    """7 must-fix bugs from parity audit 2026-12-29."""
+
+    def _tg(self, text=None, doc=None):
+        m = {"chat": {"id": 1}, "from": {"id": 9}}
+        if text is not None:
+            m["text"] = text
+        if doc:
+            m["document"] = doc
+        return m
+
+    def test_tgbot_restore_not_swallowed_by_wizard(self):
+        from app import tgbot
+        cfg = {"token": "x", "admins": [9]}
+        state = {1: {"steps": ["Username?"], "answers": []}}
+        with mock.patch("app.license.gate",
+                        return_value=("valid", True, True)):
+            r = tgbot.handle(cfg, self._tg("/restore"), state)
+            self.assertIn("Send the backup", r)
+            # pending restore + confirm, wizard state present
+            state = {1: {"restore": "/root/b.tar.gz", "steps": [],
+                         "answers": []}}
+            with mock.patch("app.backup.restore_backup",
+                            return_value="restored") as rb:
+                r = tgbot.handle(cfg, self._tg("/confirm-restore"), state)
+            self.assertEqual(r, "restored")
+            rb.assert_called_once()
+            # document during adduser wizard reaches restore flow
+            state = {1: {"steps": ["Username?"], "answers": []}}
+            with mock.patch.object(tgbot, "_api",
+                                   return_value={"result": {
+                                       "file_path": "f/b.tar.gz"}}), \
+                 mock.patch("urllib.request.urlopen") as uo, \
+                 mock.patch("builtins.open", mock.mock_open()), \
+                 mock.patch("os.chmod"):
+                uo.return_value.__enter__.return_value.read.return_value = b"x"
+                r = tgbot.handle(cfg, self._tg(doc={
+                    "file_name": "b.tar.gz", "file_id": "1"}), state)
+            self.assertIn("/confirm-restore", r)
+            self.assertIn("restore", state[1])
+
+    def test_tgbot_license_gate_blocks_mutations(self):
+        from app import tgbot
+        cfg = {"token": "x", "admins": [9]}
+        with mock.patch("app.license.gate",
+                        return_value=("expired-grace", False, True)):
+            r = tgbot.handle(cfg, self._tg("/adduser a b"), {})
+            self.assertIn("read-only", r)
+        with mock.patch("app.license.gate",
+                        return_value=("revoked", False, False)):
+            r = tgbot.handle(cfg, self._tg("/stats"), {})
+            self.assertIn("disabled", r)
+
+    def test_webpanel_expiry_and_filtered_download(self):
+        from app import webpanel
+        self.assertEqual(
+            webpanel._fmt_expiry({"expires_at": 1798761600}), "2027-01-01")
+        src = open(os.path.join(ROOT, "app/webpanel.py")).read()
+        self.assertIn("/logs/download?level=%s&q=%s", src)
+        self.assertIn('logmod.export("manager", q.get("level"', src)
+        self.assertIn("lic.gate()", src)
+
+    def test_license_gate_states(self):
+        from app import license as lic
+        with mock.patch.object(lic, "state", return_value="expired-grace"):
+            self.assertEqual(lic.gate(online=False),
+                             ("expired-grace", False, True))
+        with mock.patch.object(lic, "state", return_value="revoked"):
+            self.assertEqual(lic.gate(online=False),
+                             ("revoked", False, False))
+
+    def test_cron_toggle_keeps_license_line(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "cron")
+            menu.write_cron(True, p)
+            self.assertTrue(menu.auto_execution_status(p))
+            self.assertIn("license-verify", open(p).read())
+            menu.write_cron(False, p)
+            body = open(p).read()
+            self.assertFalse(menu.auto_execution_status(p))
+            self.assertIn("license-verify", body)
+            self.assertNotIn("--cron-check", body)
+
+    def test_nginx_tls_listener(self):
+        c = protocols.nginx_config(
+            8880, cert=("/x/fullchain.pem", "/x/privkey.pem"), ssl_port=8881)
+        self.assertIn("listen 8881 ssl;", c)
+        self.assertIn("ssl_certificate /x/fullchain.pem;", c)
+        self.assertNotIn("ssl;", protocols.nginx_config(8880, cert=False))
+
+    def test_shared_password_requires_real_user(self):
+        src = open(os.path.join(ROOT, "servers/udp_relay.py")).read()
+        self.assertIn("shared password needs your", src)
+        self.assertIn("err = check_account(username)", src)
+        self.assertNotIn('username in ("zi", "shared") and verify_shared',
+                         src)
+
+    def test_hcr_tls_off_copy(self):
+        src = open(os.path.join(ROOT, "app/phase4.py")).read()
+        self.assertIn("plain SSH tunnel", src)
+        self.assertIn("protocols.hcr_tls()", src)
+
+    def test_worker_cf_ip_only(self):
+        src = open(os.path.join(ROOT, "license-server/worker.js")).read()
+        self.assertIn('const ip=String(cfIp||body.ip||"")', src)
+        self.assertNotIn('body.ip||req.headers.get("CF-Connecting-IP")', src)

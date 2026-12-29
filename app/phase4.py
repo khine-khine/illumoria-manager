@@ -216,8 +216,12 @@ def client_config(username, password=None, save=True, status_rows=None,
         lines.append(" Nginx Proxy : %s port %d, payload path %s (SSH)"
                      % (domain, protocols.nginx_port(), paths))
     if up("hcr", protocols.hcr_port()):
-        lines.append(" HCR         : %s port %d, SSH+SSL mode, SNI %s"
-                     % (domain, protocols.hcr_port(), domain))
+        if protocols.hcr_tls():
+            lines.append(" HCR         : %s port %d, SSH+SSL mode, SNI %s"
+                         % (domain, protocols.hcr_port(), domain))
+        else:
+            lines.append(" HCR         : %s port %d, plain SSH tunnel "
+                         "(TLS off, no SNI)" % (domain, protocols.hcr_port()))
     if up("udp-custom", 36712, "udp"):
         lines.append(" UDP relay   : %s port 36712/udp (own ILLU-UDP1 protocol)" % domain)
     if up("zivpn", 5667, "udp"):

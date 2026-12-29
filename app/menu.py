@@ -518,11 +518,32 @@ def update_flow():
             else "❌ install.sh failed"))
 
 CRON_PATH = "/etc/cron.d/illumoria-manager"
-CRON_BODY = ("* * * * * root /usr/local/bin/menu --cron-check >> /var/log/illumoria-manager.log 2>&1\n"
-             "@reboot root /usr/local/bin/menu --cron-check >> /var/log/illumoria-manager.log 2>&1\n")
+CHECKER_CRON = ("* * * * * root /usr/local/bin/menu --cron-check >> /var/log/illumoria-manager.log 2>&1\n"
+                "@reboot root /usr/local/bin/menu --cron-check >> /var/log/illumoria-manager.log 2>&1\n")
+LICENSE_CRON = "17 3 * * * root /usr/local/bin/menu license-verify >> /var/log/illumoria-manager.log 2>&1\n"
+CRON_BODY = CHECKER_CRON + LICENSE_CRON
 
-def auto_execution_status():
-    return os.path.exists(CRON_PATH)
+def _cron_text(path=None):
+    try:
+        return open(path or CRON_PATH).read()
+    except OSError:
+        return ""
+
+def auto_execution_status(path=None):
+    return "--cron-check" in _cron_text(path)
+
+def write_cron(checker_on, path=None):
+    """Write cron file; license daily-verify line ALWAYS kept, even
+    when Auto Execution (checker) is OFF."""
+    path = path or CRON_PATH
+    body = (CHECKER_CRON if checker_on else "") + LICENSE_CRON
+    # preserve any other lines an admin added
+    for line in _cron_text(path).splitlines(True):
+        if "--cron-check" not in line and "license-verify" not in line and line.strip():
+            body += line if line.endswith("\n") else line + "\n"
+    with open(path, "w") as f:
+        f.write(body)
+    os.chmod(path, 0o644)
 
 def auto_execution_flow():
     if _ro_blocked(): return
@@ -533,15 +554,10 @@ def auto_execution_flow():
     if not onoff:
         print("Cancelled."); return
     if onoff.lower().startswith("y"):
-        with open(CRON_PATH, "w") as f:
-            f.write(CRON_BODY)
-        os.chmod(CRON_PATH, 0o644)
+        write_cron(True)
         print(c("green", "✅ Auto Execution ON (every 1 min + reboot)"))
     else:
-        try:
-            os.remove(CRON_PATH)
-        except OSError:
-            pass
+        write_cron(False)  # license-verify line stays
         print(c("yellow", "⚠️ Auto Execution OFF — expiry/quota/conn-limit no longer enforced"))
 
 def uninstall_flow():
