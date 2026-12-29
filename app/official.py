@@ -310,9 +310,11 @@ def udp_dnat_excludes(listening_udp_ports, openvpn_udp_port=None):
 
 
 def zivpn_dnat_excludes(listening_udp_ports):
-    """Busy UDP ports inside the ZiVPN 6000-19999 DNAT range."""
+    """Busy UDP ports inside the ZiVPN DNAT range. The app hops
+    20000-50000 (hardcoded) and installers use 6000-19999, so cover
+    6000-50000 except busy ports (e.g. Psiphon QUIC 8444)."""
     return sorted(p for p in set(listening_udp_ports or ())
-                  if 6000 <= int(p) <= 19999)
+                  if 6000 <= int(p) <= 50000)
 
 
 # --------------------------------------------------------------- DTunnel

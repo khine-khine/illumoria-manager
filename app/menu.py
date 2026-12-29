@@ -1042,7 +1042,7 @@ def _install_opts(name):
         if engine_opts["engine"] == "official":
             rng = ("UDP 1-65535 except busy/fixed ports -> 36712"
                    if name == "udp-custom"
-                   else "UDP 6000-19999 -> 5667")
+                   else "UDP 6000-50000 -> 5667")
             dnat = _ask_yn("Enable manager DNAT (%s)? (y/n, 0 to cancel)"
                            % rng, "y")
             if dnat is None:
@@ -1053,7 +1053,7 @@ def _install_opts(name):
         if pw == "0":
             return None
         passwords = [x.strip() for x in pw.split(",") if x.strip()]
-        rng = "all UDP" if name == "udp-custom" else "UDP 6000-19999"
+        rng = "all UDP" if name == "udp-custom" else "UDP 6000-50000"
         dnat = _ask_yn("Enable DNAT (%s -> relay, shadows other UDP "
                        "services)? (y/n, 0 to cancel)" % rng, "y")
         if dnat is None:

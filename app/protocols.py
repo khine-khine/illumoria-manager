@@ -1972,7 +1972,7 @@ def install_zivpn(passwords=None, dnat=False, engine="equivalent",
         n = dnat_apply("zivpn", 5667,
                        exclude=official.zivpn_dnat_excludes(busy),
                        lo=6000, hi=19999)
-        msg += "\nDNAT ON: %d rule(s), UDP 6000-19999 -> 5667" % n
+        msg += "\nDNAT ON: %d rule(s), UDP 6000-50000 -> 5667" % n
     return msg
 
 def _zivpn_meta_path(base=None):
@@ -2036,7 +2036,7 @@ def _install_zivpn_official(dnat=False):
     _write_marker("zivpn/engine", "official")
     busy_udp = [p for p, proto in listening() if proto == "udp"]
     excludes = official.zivpn_dnat_excludes(busy_udp)
-    ranges = _dnat_ranges(excludes, 6000, 19999) if dnat else []
+    ranges = _dnat_ranges(excludes, 6000, 50000) if dnat else []
     extra = _official_unit_extra("zivpn", ranges, 5667)
     dnat_remove("zivpn")
     unit("illumoria-zivpn", "ZiVPN (official binary)",
@@ -2053,7 +2053,7 @@ def _install_zivpn_official(dnat=False):
               "" if real else " (placeholder only until a user exists)"))
     if dnat:
         msg += ("\nDNAT ON (manager-owned, persisted via systemd): "
-                "%d rule(s), UDP 6000-19999%s -> 5667"
+                "%d rule(s), UDP 6000-50000%s -> 5667"
                 % (len(ranges),
                    (" except busy " + ",".join(str(p) for p in excludes))
                    if excludes else ""))
@@ -2648,7 +2648,8 @@ def info(name):
     if name == "zivpn":
         if engine(name) == "official":
             lines.append("Auth: per-user random password (no username), "
-                         "obfs zivpn, port 5667 / DNAT 6000-19999; "
+                         "obfs zivpn, app udp server = IP/domain ONLY "
+                         "(no :port), DNAT 6000-50000; "
                          "synced from manager users, checker removes "
                          "locked/expired/quota-exceeded")
             lines.append("Attribution: contact@zivpn.com")

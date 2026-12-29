@@ -367,12 +367,13 @@ def client_config(username, password=None, save=True, status_rows=None,
         if protocols.engine("zivpn", base) == "official":
             zi_pw = protocols.zivpn_official_password(username, base)
             lines += [
-                " ZiVPN       : %s port 5667/udp (OFFICIAL ZiVPN app, "
-                "obfs zivpn)" % domain,
+                " ZiVPN       : OFFICIAL ZiVPN app > UDP Tunnel settings"
                 "   Password  : %s (per-user, no username)"
                 % (zi_pw or "(not synced yet - ask admin)"),
-                "   Port range: 6000-19999 (DNAT) or 5667 direct, "
-                "obfs: zivpn",
+                "   udp server: %s  (IP/domain ONLY, NO :port - "
+                "adding :5667 causes 'Invalid UDP setting')" % domain,
+                "   Port range: 6000-50000 (DNAT to 5667), obfs: zivpn",
+                "   Main screen: enable UDP option, then START",
             ]
         else:
             lines.append(" ZiVPN       : %s port 5667/udp (own ILLU-ZI1 protocol)" % domain)
