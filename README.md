@@ -1,6 +1,6 @@
 # Illumoria Manager — v1.0.0
 
-ကိုယ်ပိုင် SSH tunneling server manager — terminal menu (`menu`) နဲ့ SSH account တွေနဲ့ protocol တွေ စီမံတယ်။ License key စနစ် ပါတယ်။ Third-party autoscript installer မသုံးဘူး — apt package, official source build (badvpn, dnstt, psiphon), official 3x-ui release, ကိုယ်ပိုင် Python server (WS proxy, UDP relay) ပဲ သုံးတယ်။
+ကိုယ်ပိုင် SSH tunneling server manager — terminal menu (`menu`) နဲ့ SSH account တွေနဲ့ protocol တွေ စီမံတယ်။ License key စနစ် ပါတယ်။ Third-party autoscript installer မသုံးဘူး — apt package, official source build (badvpn, dnstt, psiphon), official 3x-ui release, ကိုယ်ပိုင် Python server (WS proxy, UDP relay) သုံးတယ်။ UDP Custom / ZiVPN / HCR အတွက် **official closed binary ကို install ချိန်မှ download ဆွဲတဲ့ opt-in ရွေးချယ်ခွင့်** လည်း ရှိတယ် (အောက်က Official Binary အပိုင်း ကြည့်ပါ — repo ထဲ binary မပါ၊ mirror မလုပ်)။
 
 ## တပ်ဆင်နည်း
 
@@ -48,7 +48,7 @@ Menu → Protocol & Panel Management မှာ တစ်ခုချင်း In
 | Protocol | Port | မှတ်ချက် |
 |---|---|---|
 | BadVPN UDP Gateway | 7300/tcp | source build (ambrop72/badvpn), SSH ထဲက UDP gateway အနေနဲ့ 127.0.0.1:7300 |
-| UDP Custom Relay | 36712/udp | ကိုယ်ပိုင် ILLU-UDP1 auth protocol (`ILLU-UDP1 <user> <pass>`) — ePro UDP Custom နဲ့ မကိုက်ဘူး (အောက်ကြည့်) |
+| UDP Custom | 36712/udp | engine ၂ မျိုး ရွေးရ: **Illumoria equivalent** (ကိုယ်ပိုင် ILLU-UDP1, ePro app မကိုက်ဘူး) သို့မဟုတ် **Official ePro binary** (opt-in warning + pinned SHA256, PAM SSH auth, DNAT 1-65535 busy port ချန်) |
 | SSL Tunnel | 444/tcp | stunnel TLS → SSH 22, Let's Encrypt cert (auto-renew) |
 | DNSTT SlowDNS | 53/udp | source build (bamsoftware/dnstt), NS `dns.bgtest.illumoria.my.id`, pubkey menu Info မှာ ပြတယ် |
 | Websockets Proxy | custom port(s) + 8443/tcp (WSS) | illumoria-proxy-v1: `x-illumoria-port` header နဲ့ local target ရွေးရ (default SSH 22, OpenVPN TCP အတွက် header ထည့်), allowlist target ပဲ, TCP_NODELAY/64KiB/5s dial, listen port အများကြီး ရွေးရ။ legacy version လည်း ရွေးရ |
@@ -57,9 +57,9 @@ Menu → Protocol & Panel Management မှာ တစ်ခုချင်း In
 | OpenVPN Payload Proxy | 2053/tcp (default; custom port ရွေးရ) | HTTP payload proxy → OpenVPN TCP ဆီ forward တယ်။ Payload ဥပမာ: `GET / HTTP/1.1[crlf]Host: <host>[crlf]Upgrade: websocket[crlf]x-illumoria-port: 7505[crlf][crlf]` (target က OpenVPN TCP port အမှန်)။ TCP-only ဖြစ်လို့ OpenVPN TCP ဖွင့်ထားမှ ရတယ် — ပုံမှန် OpenVPN default ကတော့ UDP ပဲ |
 | X-UI Panel | random port | official alireza0/x-ui release tarball (install script မသုံး), credential `/etc/illumoria-manager/x-ui-panel.env` (root only) |
 | 3X-UI Panel | random port | official MHSanaei/3x-ui release tarball (install script မသုံး), credential `/etc/illumoria-manager/x-ui.env` (root only)။ X-UI နဲ့ 3X-UI က `/usr/local/x-ui` + `x-ui.service` မျှသုံးလို့ တစ်ခုပဲ တင်လို့ရတယ် — တစ်ခုရှိရင် နောက်တစ်ခု install ကို အရင် uninstall လုပ်ခိုင်းပြီး ငြင်းတယ် |
-| ZiVPN-equivalent | 5667/udp | ကိုယ်ပိုင် ILLU-ZI1 auth UDP tunnel → SSH — official ZiVPN app နဲ့ မကိုက်ဘူး |
-| HCR-equivalent | 8080/tcp (default; custom port ရွေးရ) | plain SSH tunnel → SSH — **TLS off က default** (SNI မလို၊ app မှာ SSL/SNI မဖွင့်ပါနဲ့)။ Install ချိန် TLS on/off ရွေးရ (on ရွေးမှ Let's Encrypt cert + SNI domain နဲ့ SSH+SSL mode ဖြစ်မယ်) — official HCR client နဲ့ မကိုက်ဘူး။ 8080 ကို တခြား service (ဥပမာ DT Proxy) သုံးနေရင် custom port ရွေးပါ |
-| DT Proxy-equivalent | 8080/tcp | HTTP payload (101) / CONNECT / plain SSH → SSH — official DTunnel app DTunnel-protocol mode မကိုက်ဘူး၊ SSH+payload mode ရတယ်။ Main menu [13] DT Proxy Manager ထဲမှာ (protocol menu ထဲ မပါ) |
+| ZiVPN | 5667/udp | engine ၂ မျိုး: **Illumoria equivalent** (ILLU-ZI1, official app မကိုက်ဘူး) သို့မဟုတ် **Official ZiVPN binary** (opt-in, per-user random password sync, obfs `zivpn`, DNAT 6000-19999) |
+| HCR | 8080/tcp (default; custom port ရွေးရ) | engine ၂ မျိုး: **Illumoria equivalent** (plain SSH tunnel, **TLS off default**, TLS on ရွေးမှ SSH+SSL; official client မကိုက်ဘူး) သို့မဟုတ် **Official HCR binary** (opt-in, transport auto TLS+plain, self-signed cert, connection cap ပါ)။ 8080 ကို တခြား service သုံးနေရင် custom port ရွေးပါ |
+| DT Proxy-equivalent | 8080/tcp | HTTP payload (101) / CONNECT / plain SSH → SSH — official DTunnel app DTunnel-protocol mode မကိုက်ဘူး၊ SSH+payload mode ရတယ်။ **DTunnel official binary မထည့်ထားဘူး** (ကိုယ့် DTunnel token လို + official download source အတည်မပြုနိုင်)။ Main menu [13] |
 | Psiphon | OSSH 8443/tcp, SSH 2222/tcp, QUIC-OSSH 8444/udp, TLS-OSSH 8445/tcp (default; 0=disable) | official open-source psiphond source build, location ရွေးရ, server entry `/etc/illumoria-manager/psiphon/server-entry.dat` |
 
 ### Phone app နဲ့ ချိတ်နည်း (ဥပမာ HTTP Injector)
@@ -72,6 +72,9 @@ Menu → Protocol & Panel Management မှာ တစ်ခုချင်း In
 - **OpenVPN**: `client.ovpn` import, username/password ထည့် — default transport က **UDP 1194** (TCP 7505 က ရွေးချယ်ခွင့်/fallback)
 - **OpenVPN Payload Proxy**: host `bgtest.illumoria.my.id`, port **2053** (default; custom ပြောင်းထားရင် အဲ့ port), payload `GET / HTTP/1.1[crlf]Host: bgtest.illumoria.my.id[crlf]Upgrade: websocket[crlf]x-illumoria-port: 7505[crlf][crlf]` — target က OpenVPN TCP 7505 (TCP-only; UDP default နဲ့ မရောပါနဲ့)
 - **HCR-equivalent**: plain SSH tunnel mode, port **8080** (default), **TLS off (default)** မို့ SNI မထည့်ပါနဲ့၊ app မှာ SSL/SNI မဖွင့်ပါနဲ့။ TLS on ရွေးထားတဲ့ install ဆိုမှ SSH+SSL mode + SNI `bgtest.illumoria.my.id`
+- **HCR official**: host + port (8080 default), SNI domain, self-signed cert မို့ app မှာ accept/allow insecure လုပ်ရမယ်၊ SSH username/password
+- **UDP Custom official**: HTTP Custom UDP Custom mode — host, port range **1-65535**, username/password = SSH account (`host:1-65535@user:pass` ပုံစံ client config မှာ ပြတယ်)
+- **ZiVPN official**: ZiVPN app — host, port **5667** (သို့ DNAT range 6000-19999), password = client config ထဲက per-user random password (username မလို), obfs `zivpn`
 - **Nginx dynamic forward**: port **80** (plain) / **443** (TLS) default, path `/22/` ဆိုရင် sshd, `/444/` ဆိုရင် SSL tunnel, `/80/` ဆိုရင် WS proxy ဆီ forward — payload ဥပမာ `GET /22/ HTTP/1.1[crlf]Host: bgtest.illumoria.my.id[crlf]Upgrade: websocket[crlf][crlf]`။ **Any-port forward** ဖြစ်လို့ `/<port>/` နဲ့ localhost port အားလုံးကို forward ပေးတယ် (allowlist မရှိတော့ဘူး)။ ⚠️ **လုံခြုံမှု သတိပေးချက်**: ဒါက server ပေါ်က local service အားလုံး (panel/database စသည်) ကို အပြင်က လှမ်းထိနိုင်အောင် ဖွင့်ပေးတာမို့ မလိုရင် Nginx Proxy မတင်ပါနဲ့၊ တင်ထားရင် local service တွေကို password/firewall နဲ့ ကာထားပါ။ gRPC transport (content-type `application/grpc`) ဆိုရင် `grpc_pass` နဲ့ forward တယ် (nginx build မှာ http_v2 module ပါမှသာ၊ မပါရင် အလိုအလျောက် ချန်ထားတယ်)
 - **UDP relay / ZiVPN-equivalent**: ကိုယ်ပိုင် client လိုတယ် — handshake `ILLU-UDP1 user pass` (36712) / `ILLU-ZI1 user pass` (5667) ပို့ပြီး SSH stream ဆက်ပို့
 
@@ -126,9 +129,21 @@ menu restart-service NAME
 
 - Quota က egress (download) traffic ပဲ တိုင်းတယ် — iptables owner match က OUTPUT chain မှာပဲ အလုပ်လုပ်လို့
 - DB က `/etc/illumoria-manager/manager.db` (root only, 600)
-- **UDP Custom / ZiVPN**: ePro UDP Custom နဲ့ ZiVPN က Hysteria-1 အခြေခံ closed-source binary တွေ၊ protocol spec မထုတ်ထားလို့ exact client compatibility က သူတို့ binary မသုံးဘဲ လုပ်မရဘူး။ ဒီ relay တွေက ကိုယ်ပိုင် auth handshake (`ILLU-UDP1 <user> <pass>` / `ILLU-ZI1 <user> <pass>`) နဲ့ SSH stream ကို UDP ထဲ သယ်တယ် — locked/expired/quota/connection limit စစ်တယ်၊ byte usage မှတ်တယ်။ HTTP Custom UDP Custom mode / ZiVPN app နဲ့ မရဘူး
-- **HCR**: proprietary framed protocol, spec မရှိ။ HCR-equivalent က port 8080 (default) plain SSH tunnel (**TLS off default**, SNI မလို) — TLS on ရွေးထားမှ SSH+SSL/stunnel mode နဲ့ ချိတ်ရတယ်၊ official HCR client မရဘူး
+- **UDP Custom / ZiVPN / HCR**: closed-source binary တွေ၊ protocol spec မထုတ်ထားလို့ exact client compatibility က သူတို့ binary မသုံးဘဲ လုပ်မရဘူး။ ဒါကြောင့် engine ၂ မျိုး ပေးထားတယ် — ကိုယ်ပိုင် equivalent (ILLU-UDP1 / ILLU-ZI1 / plain-TLS tunnel, official app မကိုက်ဘူး) နဲ့ official binary download-at-install (အောက်ကြည့်)
 - **Psiphon**: official open-source psiphond အစစ်၊ protocol ၄ မျိုး (OSSH/SSH/QUIC-OSSH/TLS-OSSH) + server location (နိုင်ငံ ၁၆ ခု / custom code / none) ရွေးရ။ Install ချိန် port ပြည့်နေရင် ဘယ် service သုံးနေလဲ ပြပြီး ပြန်တောင်းတယ် (service မသတ်ဘူး)။ Reinstall ဆို config/entry အဟောင်း backup အရင်ယူပြီး verify မအောင်ရင် rollback ပြန်လုပ်တယ်။ Binary က glibc မကိုက်ရင် (AlmaLinux မှာ prebuilt binary ပြဿနာ) static source build ပြန်ဆောက်တယ်၊ မရရင် FAILED အမှန်ပြတယ်။ Client က server-entry.dat ကို TargetServerEntry ထဲ ထည့်ရတယ် — သာမန် Psiphon app က ကိုယ်ပိုင် server entry လက်မခံဘူး
+
+### ⚠️ Official Binary (UDP Custom / ZiVPN / HCR) — အရေးကြီး disclosure
+
+Install လုပ်ချိန် engine ရွေးရတယ်: **[1] Illumoria equivalent** (default, ကိုယ်ပိုင် implementation) သို့မဟုတ် **[2] Official binary**။ Official ရွေးရင် warning အပြည့်ပြပြီး **explicit opt-in confirm** တောင်းတယ် — confirm မလုပ်ရင် ဘာမှ download မဆွဲဘူး။
+
+- **Closed third-party binary, license မရှိ**: ePro UDP Custom, ZiVPN (attribution: contact@zivpn.com), HCR binary တွေက closed-source ဖြစ်ပြီး license ထုတ်ပြထားတာ မရှိဘူး။ သုံးပိုင်ခွင့် တာဝန်က operator ကိုယ်တိုင်ပဲ ဖြစ်တယ်။
+- **Repo ထဲ မပါ၊ mirror မလုပ်**: binary ကို ဒီ repo/backup ထဲ မထည့်ဘူး။ Install ချိန်မှာပဲ pinned upstream URL ကနေ တိုက်ရိုက် download ဆွဲပြီး **pinned SHA256** နဲ့ စစ်တယ် — hash မကိုက်ရင် download ဖျက်ပြီး FAILED ပြတယ် (fail-closed)။ **linux/amd64 only** (arm မှာ official မရ၊ equivalent သုံးပါ)။
+- **UDP Custom official**: root နဲ့ run ရင် binary က UDP 1:65535 blanket DNAT ထည့်ပြီး ပြန်မဖျက်ဘူး။ ဒါကြောင့် manager က **unprivileged dedicated user + shadow group** (PAM SSH auth အတွက်) နဲ့ run ပြီး DNAT ကို manager ကပဲ busy/fixed UDP port (53/443/1194/5667/7300/36712 + listen လုပ်နေတဲ့ port) တွေ ချန်ပြီး ထည့်/ဖျက်ပေးတယ် (systemd hook နဲ့ persist, uninstall မှာ သန့်ရှင်း)။
+- **ZiVPN official**: auth က username မပါတဲ့ password list ပဲ ဖြစ်လို့ manager user တစ်ယောက်ချင်းစီကို random password သီးသန့် ထုတ်ပြီး sync လုပ်တယ် (root-only meta မှာ expiry/quota snapshot ပါ)။ Locked/expired/quota ပြည့် user ကို checker က list ကနေ ဖြုတ်ပြီး service restart လုပ်တယ်။ DNAT 6000-19999 (busy port ချန်, persist + cleanup)။ Upstream checksum မထုတ်လို့ pinned hash က first-download TOFU ဖြစ်တယ်။
+- **HCR official**: ⚠️ provenance သတိ — user ပေးတဲ့ third-party installer repo (Wyr-Hub/HTTP-Tweak-Server-Installer v0.2.15) က လာတာဖြစ်ပြီး မူရင်း HCR developer official release လို့ အတည်ပြုထားတာ မရှိဘူး။ Binary ထဲ auth မပါ (နောက်က SSH auth ပဲ), transport auto (TLS+plain), self-signed cert, finite cap (connections 512 / sessions 64 / per-IP 8)။
+- **DTunnel official မထည့်ထားဘူး**: commercial service ဖြစ်လို့ ကိုယ့် DTunnel token လိုတယ်၊ official download source လည်း အတည်မပြုနိုင်ဘူး (newer official repo 404)။ DT Proxy-equivalent ပဲ ရှိတယ်။ အရင် installer က ချန်ခဲ့တဲ့ `/etc/hosts` pin / `falconfire.crt` တွေ့ရင် manager က သတိပေးတယ် (ကိုယ်တိုင် မဖျက်ဘူး)။
+- **Uninstall / engine switch**: binary + config + DNAT rule + dedicated user အကုန် ဖြုတ်တယ်။ Equivalent ကို ပြန်ပြောင်းရင်လည်း official artifact တွေ သန့်ရှင်းပေးတယ်။
+- CLI: `menu proto-install udp-custom engine=official official_confirm=1 dnat=1` (zivpn/hcr လည်း အတူတူ; hcr က `port=` ပါ ထည့်ရ) — `official_confirm=1` မပါရင် warning ပြပြီး ရပ်တယ်။
 
 ### Psiphon Region label နဲ့ Exit IP (အရေးကြီး)
 
@@ -167,7 +182,7 @@ menu proto-install dt-proxy
 
 ### Phase 4 ကန့်သတ်ချက်
 
-- **DT Proxy**: DTunnel က proprietary protocol (subscription validation အပါ) မို့ official DTunnel app ရဲ့ DTunnel-protocol mode မကိုက်ဘူး။ SSH+payload mode ပဲ ရတယ်
+- **DT Proxy**: DTunnel က proprietary protocol (subscription validation အပါ) မို့ official DTunnel app ရဲ့ DTunnel-protocol mode မကိုက်ဘူး။ SSH+payload mode ပဲ ရတယ်။ Official binary မထည့်ထားဘူး — ကိုယ့် DTunnel token လိုပြီး official download source အတည်မပြုနိုင်လို့ပါ
 - **Cloudflare setup**: token အစစ်နဲ့ BG ပေါ် မစမ်းထားဘူး (token ကို server ပေါ် မတင်ချင်လို့) — mock API + dry-run + ရှိပြီးသား bgtest record read-only စစ်ထားတယ်
 - **Alma/dnf**: code + syntax စစ်ထားတယ်၊ SG small မှာ မစမ်းထားဘူး (အခြား manager run နေ၊ disk ပြည့်နေ)
 
@@ -227,7 +242,7 @@ Port/default တွေကို အခြား manager ပုံစံအတိ
 - **Portable installer** — OS detection (Ubuntu/Debian/Alma/Rocky/RHEL), domain optional, disk pre-check, `--dry-run`, honest SUCCESS verify, SELinux/firewalld best-effort
 - **Tests** — `python3 -m unittest discover -s tests` (14 tests: OS detection, dry-run, menu cancel-safety, markers, DNAT ranges, nginx config, shared password hash, banner)
 
-လုပ်မရတာတွေ (impossible): UDP Custom/ZiVPN/HCR/DTunnel official app exact compat (closed protocol, spec မရှိ), falconproxy version အတိအကျ, သူများ domain အောက် CloudFlare free subdomain, SSH upload per-user quota အတိအကျ — အသေးစိတ် internal audit မှာ။
+လုပ်မရတာတွေ (impossible): DTunnel official app exact compat (closed protocol + token လို + source အတည်မပြု), UDP Custom/ZiVPN/HCR က equivalent နဲ့ မရ — official binary opt-in နဲ့မှ ရတယ်, falconproxy version အတိအကျ, သူများ domain အောက် CloudFlare free subdomain, SSH upload per-user quota အတိအကျ — အသေးစိတ် internal audit မှာ။
 
 ## Phase A (OpenVPN hardening + license grace + system-user backup)
 

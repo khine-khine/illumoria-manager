@@ -1,7 +1,7 @@
 import getpass, os, re, shutil, subprocess, sys, tempfile, time, unicodedata
-from . import backup, db, license as lic, phase4, protocols, quota, system, tools, users
+from . import backup, db, license as lic, official, phase4, protocols, quota, system, tools, users
 
-VERSION = "v1.1.0"
+VERSION = "v1.2.0"
 # old color name -> theme role
 _ROLE = {"purple": "banner", "cyan": "title", "yellow": "accent",
          "green": "menu", "red": "error", "blue": "line", "dim": "dim"}
@@ -874,6 +874,38 @@ def _psiphon_install_opts():
     print("⚙️ Setting up Psiphon server...")
     return opts
 
+_ENGINE_LABELS = {
+    "udp-custom": ("Illumoria equivalent (own ILLU-UDP1 relay)",
+                   "Official ePro UDP Custom binary"),
+    "zivpn": ("Illumoria equivalent (own ILLU-ZI1 tunnel)",
+              "Official ZiVPN binary"),
+    "hcr": ("Illumoria equivalent (own plain/TLS tunnel)",
+            "Official HCR Server binary"),
+}
+
+def _ask_engine(name):
+    """Official binary vs Illumoria equivalent. Returns opts dict
+    (engine [+ official_confirm]) or None to cancel. Equivalent is
+    the default; official needs the warning + explicit opt-in."""
+    equivalent_label, official_label = _ENGINE_LABELS[name]
+    print("Select engine:")
+    print(item(1, equivalent_label))
+    print(item(2, official_label + " (closed third-party, download at install)"))
+    print(item(0, "Cancel"))
+    sel = ask("Enter engine number", "1")
+    if sel == "0":
+        return None
+    if sel == "1":
+        return {"engine": "equivalent"}
+    if sel != "2":
+        print(c("red", "Invalid option")); return None
+    print(c("yellow", official.warning_text(name)))
+    if ask("I understand — download and install the official binary? "
+           "(y/n, blank to cancel)", "").lower() not in ("y", "yes"):
+        print("Cancelled — nothing downloaded.")
+        return None
+    return {"engine": "official", "official_confirm": True}
+
 def _install_opts(name):
     """single-screen install prompts. Returns opts dict, or None to cancel.
     Blank = labelled default, 0 = cancel."""
@@ -963,13 +995,20 @@ def _install_opts(name):
             opts["tcp_port"] = p
         return opts
     if name == "hcr":
+        engine_opts = _ask_engine(name)
+        if engine_opts is None:
+            return None
         p = _ask_port("Enter HCR server port", protocols.hcr_port())
         if p is None:
             return None
+        if engine_opts["engine"] == "official":
+            print("Official HCR: transport auto (TLS+plain), "
+                  "self-signed cert — no TLS on/off choice.")
+            return dict(engine_opts, port=p)
         tls = _ask_yn("Enable TLS? (y/n, 0 to cancel)", "n")
         if tls is None:
             return None
-        return {"port": p, "tls": tls}
+        return dict(engine_opts, port=p, tls=tls)
     if name == "ssl-tunnel":
         p = _ask_port("Enter the port for the SSL tunnel", protocols.ssl_port())
         return None if p is None else {"port": p}
@@ -997,6 +1036,18 @@ def _install_opts(name):
               "menu [16] creates it with your own Cloudflare token." % ns)
         return {"backend_port": backend, "ns_domain": ns}
     if name in ("udp-custom", "zivpn"):
+        engine_opts = _ask_engine(name)
+        if engine_opts is None:
+            return None
+        if engine_opts["engine"] == "official":
+            rng = ("UDP 1-65535 except busy/fixed ports -> 36712"
+                   if name == "udp-custom"
+                   else "UDP 6000-19999 -> 5667")
+            dnat = _ask_yn("Enable manager DNAT (%s)? (y/n, 0 to cancel)"
+                           % rng, "y")
+            if dnat is None:
+                return None
+            return dict(engine_opts, dnat=dnat)
         pw = ask("Shared passwords separated by commas "
                  "(blank = SSH account auth only, 0 to cancel)", "")
         if pw == "0":
@@ -1007,7 +1058,7 @@ def _install_opts(name):
                        "services)? (y/n, 0 to cancel)" % rng, "y")
         if dnat is None:
             return None
-        return {"passwords": passwords, "dnat": dnat}
+        return dict(engine_opts, passwords=passwords, dnat=dnat)
     if name == "psiphon":
         return _psiphon_install_opts()
     if name in protocols.PANELS:
@@ -1036,7 +1087,14 @@ def _protocol_action(name, verb):
     if _ro_blocked(): return
     try:
         if verb == "install":
-            if row and row["active"] and name != "psiphon":
+            if row and row["active"] and name in official.OFFICIAL_PROTOCOLS:
+                if ask("%s is Active (engine: %s) — reinstall / switch "
+                       "engine (official binary <-> Illumoria "
+                       "equivalent)? (y/n, blank to cancel)"
+                       % (row["label"], protocols.engine(name)), "") \
+                        .lower() not in ("y", "yes"):
+                    print("Cancelled."); return
+            elif row and row["active"] and name != "psiphon":
                 print(c("green", "\u2705 Already Active (no reinstall needed)"))
                 return
             if row and row["active"] and name == "psiphon":
@@ -1251,6 +1309,9 @@ def dt_proxy_menu():
         state = ("Active" if row["active"] else
                  "Inactive" if row["installed"] else "Not Installed")
         section("DT Proxy Management (%s)" % state)
+        print(c("yellow", official.DTUNNEL_NOTE))
+        for warning in official.dtunnel_defensive_warnings():
+            print(c("red", warning))
         print(item(1, "Install DT Tunnel (Mod + Proxy)"))
         print(item(2, "Launch DT Tunnel Management Menu"))
         print(item(3, "Uninstall DT Tunnel (Mod + Proxy)"))

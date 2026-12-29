@@ -17,6 +17,9 @@ def usage():
     print("       extra opts key=value: port=, ws_port_=, wss_port_=, udp_port=,")
     print("         tcp_port=, backend_port=, ns_domain=, ossh_port=, version=,")
     print("         dnat=1, passwords=a,b")
+    print("       udp-custom/zivpn/hcr engine=official|equivalent; official")
+    print("         (closed third-party binary, no license) also needs")
+    print("         official_confirm=1 after reading proto-info warning")
     print("       menu --version")
     print("       menu --cron-check")
     print("       menu traffic | traffic-live | speedtest | online | sysinfo | services")
@@ -125,7 +128,7 @@ def main(argv):
                                  "tcp_port", "backend_port", "ossh_port",
                                  "ssh_port", "quic_port", "tls_port"):
                             opts[k] = int(v)
-                        elif k == "dnat":
+                        elif k in ("dnat", "official_confirm"):
                             opts[k] = v in ("1", "y", "yes", "true")
                         elif k == "passwords":
                             opts[k] = [x for x in v.split(",") if x]

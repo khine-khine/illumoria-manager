@@ -14,7 +14,9 @@ cleanup (reference uninstallers left DNAT rules behind), X-UI vs 3X-UI as
 separate panels with conflict guard, WS/OpenVPN mode select, HCR TLS
 on/off. Clean-room: no reference manager code or binaries.
 """
-import os, re, secrets, shutil, socket, string, subprocess, sys, time
+import os, pwd, re, secrets, shutil, socket, string, subprocess, sys, time
+
+from . import official
 
 BASE = "/etc/illumoria-manager"
 OPT = "/opt/illumoria-manager"
@@ -185,8 +187,21 @@ def openvpn_mode():
 
 def hcr_tls():
     """True only if HCR was installed with TLS on (default OFF,
-    Channel404 parity; existing mode marker respected)."""
-    return _read_marker("hcr/mode", "plain") == "tls"
+    Channel404 parity; existing mode marker respected). Official HCR
+    runs transport=auto (TLS+plain), so it counts as TLS-capable."""
+    return _read_marker("hcr/mode", "plain") in ("tls", "official")
+
+def engine(name, base=None):
+    """'official' | 'equivalent' for udp-custom/zivpn/hcr (default
+    equivalent: pre-official installs and the safe fallback)."""
+    if base is not None:
+        try:
+            value = open(os.path.join(base, name, "engine")).read().strip()
+        except Exception:
+            value = ""
+    else:
+        value = _read_marker(name + "/engine", "")
+    return "official" if value == "official" else "equivalent"
 
 # ------------------------------------------- configurable ports (gap audit)
 def _port_marker(relpath, default):
@@ -831,9 +846,11 @@ def verify_installed(name, timeout=8):
             return False, detail
         time.sleep(0.5)
 
-def verify_removed(name, timeout=5):
-    """Poll until target services are inactive AND ports closed."""
-    targets = _verify_targets(name)
+def verify_removed(name, timeout=5, targets=None):
+    """Poll until target services are inactive AND ports closed.
+    targets may be captured before uninstall removes port markers."""
+    if targets is None:
+        targets = _verify_targets(name)
     deadline = time.time() + timeout
     while True:
         ports = listening()
@@ -873,10 +890,10 @@ def cleanup_openvpn_iptables():
                 removed += 1
     return removed
 
-def iptables_leftovers(name):
+def iptables_leftovers(name, targets=None):
     """NAT rules still referencing this protocol's port(s) after
     uninstall — reported, never silently deleted if not ours."""
-    ports = [p for _u, p, _pr in _verify_targets(name) if p]
+    ports = [p for _u, p, _pr in (targets or _verify_targets(name)) if p]
     if not ports:
         return []
     out = _iptables(["-t", "nat", "-S"]).stdout
@@ -1019,6 +1036,159 @@ def dnat_remove(tag):
                 removed += 1
     return removed
 
+def _dnat_rule_spec(tag, target_port, a, b, iface):
+    return ("-i %s -p udp --dport %d:%d -m comment "
+            "--comment illumoria-dnat:%s -j DNAT "
+            "--to-destination :%d" % (iface, a, b, tag, target_port))
+
+def dnat_script(tag, target_port, ranges, iface=None):
+    """Persist script for official DNAT: systemd ExecStartPre (apply,
+    idempotent) / ExecStopPost (remove) re-runs it across restarts and
+    reboots, so manager-owned rules never outlive the service."""
+    iface = iface or _default_iface()
+    apply_lines, remove_lines = [], []
+    for a, b in ranges:
+        spec = _dnat_rule_spec(tag, target_port, a, b, iface)
+        apply_lines.append(
+            "iptables -t nat -C PREROUTING %s 2>/dev/null || "
+            "iptables -t nat -A PREROUTING %s" % (spec, spec))
+        remove_lines.append(
+            "while iptables -t nat -D PREROUTING %s 2>/dev/null; "
+            "do :; done" % spec)
+    return ("#!/bin/sh\n# Manager-owned DNAT for %s (official binary). "
+            "Do not edit.\ncase \"$1\" in\napply)\n%s\n;;\nremove)\n%s\n;;\n"
+            "esac\nexit 0\n" % (tag, "\n".join(apply_lines) or ":",
+                                "\n".join(remove_lines) or ":"))
+
+# ------------------------------------------- official binary helpers
+_OFFICIAL_USERS = {"udp-custom": "illumoria-udpcustom",
+                   "zivpn": "illumoria-zivpn",
+                   "hcr": "illumoria-hcr"}
+
+def _require_official(name, engine_value, official_confirm):
+    """Gate every official install: explicit opt-in + amd64, before
+    anything is downloaded or changed."""
+    if engine_value not in ("official", "equivalent"):
+        raise ValueError("engine must be official|equivalent")
+    if engine_value != "official":
+        return False
+    if not official_confirm:
+        raise RuntimeError(
+            "FAILED: official %s binary needs explicit opt-in "
+            "confirmation (closed third-party binary, no license). "
+            "Nothing downloaded or changed.\n%s"
+            % (name, official.warning_text(name)))
+    official.check_arch()
+    return True
+
+def _ensure_system_user(username, home, groups=()):
+    try:
+        pwd.getpwnam(username)
+    except KeyError:
+        shell = "/usr/sbin/nologin" if os.path.exists(
+            "/usr/sbin/nologin") else "/bin/false"
+        run(["useradd", "--system", "--no-create-home",
+             "--home-dir", home, "--shell", shell, username])
+    for group in groups:
+        run(["usermod", "-aG", group, username], check=False)
+    return pwd.getpwnam(username)
+
+def _remove_system_user(username):
+    try:
+        pwd.getpwnam(username)
+    except KeyError:
+        return False
+    return run(["userdel", username], check=False).returncode == 0
+
+def _chown(path, username, mode=None):
+    entry = pwd.getpwnam(username)
+    os.chown(path, entry.pw_uid, entry.pw_gid)
+    if mode is not None:
+        os.chmod(path, mode)
+
+# Official binaries run unprivileged, but BASE is root-only (700), so
+# binary/config live under /var/lib (traversable, root-owned dirs; the
+# service user gets a writable run/ subdir only — it must never be able
+# to replace the binary, config, or the root-run DNAT script).
+OFFICIAL_ROOT = "/var/lib/illumoria-manager/official"
+
+def _official_dir(name):
+    return os.path.join(OFFICIAL_ROOT, name)
+
+def _official_binary(name):
+    return os.path.join(_official_dir(name), "bin",
+                        official.SPECS[name]["binary_name"])
+
+def _prepare_official_dir(name):
+    d = _official_dir(name)
+    os.makedirs(d, exist_ok=True)
+    for p in ("/var/lib/illumoria-manager", OFFICIAL_ROOT, d):
+        os.chmod(p, 0o755)
+    run_dir = os.path.join(d, "run")
+    os.makedirs(run_dir, exist_ok=True)
+    _chown(run_dir, _OFFICIAL_USERS[name], 0o750)
+    return d
+
+def _copy_official_cert(name):
+    """Self-signed cert/key copied where the unprivileged user can
+    read them (key 600 owned by the service user)."""
+    cert, key = selfsigned_cert(name)
+    d = _official_dir(name)
+    dst_cert = os.path.join(d, "cert.pem")
+    dst_key = os.path.join(d, "key.pem")
+    shutil.copyfile(cert, dst_cert)
+    os.chmod(dst_cert, 0o644)
+    shutil.copyfile(key, dst_key)
+    _chown(dst_key, _OFFICIAL_USERS[name], 0o600)
+    return dst_cert, dst_key
+
+def _cleanup_official(name):
+    """Remove official binary/config/DNAT script + dedicated user.
+    Returns list of what was removed (for honest reporting)."""
+    removed = []
+    d = _official_dir(name)
+    if os.path.isdir(d):
+        shutil.rmtree(d)
+        removed.append(name + "/ (binary+config)")
+    # Markers/meta/cert under BASE (root-only tree).
+    base_dir = os.path.join(BASE, name)
+    if name == "hcr":
+        for rel in ("engine", "mode", "cert.pem", "key.pem", "port"):
+            p = os.path.join(base_dir, rel)
+            if os.path.exists(p):
+                os.remove(p); removed.append("hcr/" + rel)
+    elif os.path.isdir(base_dir):
+        shutil.rmtree(base_dir)
+        removed.append(name + "/ markers+meta")
+    if _remove_system_user(_OFFICIAL_USERS[name]):
+        removed.append("user " + _OFFICIAL_USERS[name])
+    return removed
+
+def _stop_for_switch(name, unit_name):
+    """Switching official -> equivalent: stop official service first so
+    its binary/user can actually be removed, then clean artifacts."""
+    if engine(name) != "official":
+        return []
+    remove_unit(unit_name)
+    dnat_remove(name)
+    return _cleanup_official(name)
+
+def _official_unit_extra(name, dnat_ranges=None, target_port=None):
+    """systemd extra: unprivileged user + DNAT persist hooks."""
+    user = _OFFICIAL_USERS[name]
+    d = _official_dir(name)
+    extra = "User=%s\nWorkingDirectory=%s\nNoNewPrivileges=true\n" \
+            "PrivateTmp=true\n" % (user, os.path.join(d, "run"))
+    if name == "udp-custom":
+        # PAM password auth needs shadow read access.
+        extra += "SupplementaryGroups=shadow\n"
+    if dnat_ranges is not None:
+        script = os.path.join(d, "dnat.sh")
+        write(script, dnat_script(name, target_port, dnat_ranges), 0o755)
+        extra += ("ExecStartPre=+/bin/sh %s apply\n"
+                  "ExecStopPost=+/bin/sh %s remove\n" % (script, script))
+    return extra
+
 # ---------------------------------------------------------------- badvpn
 def install_badvpn():
     binary = "/usr/local/bin/badvpn-udpgw"
@@ -1046,13 +1216,22 @@ def uninstall_badvpn():
     return "BadVPN removed"
 
 # ------------------------------------------------------------- udp relay
-def install_udp_custom(passwords=None, dnat=False):
+def install_udp_custom(passwords=None, dnat=False, engine="equivalent",
+                       official_confirm=False):
+    if _require_official("udp-custom", engine, official_confirm):
+        return _install_udp_custom_official(dnat=dnat)
+    _busy_guard(36712, "udp", own_unit="illumoria-udp-relay",
+                own_port=36712, label="UDP Custom port")
+    cleaned = _stop_for_switch("udp-custom", "illumoria-udp-relay")
     unit("illumoria-udp-relay", "Illumoria UDP-SSH relay",
          "/usr/bin/python3 %s/servers/udp_relay.py 36712" % OPT)
     msg = ("UDP relay on 36712/udp, auth handshake "
            "'ILLU-UDP1 <user> <pass>'. NOTE: ePro UDP Custom is a closed "
            "Hysteria-1 binary with no published spec; HTTP Custom UDP "
            "Custom mode will NOT connect. Own client/settings in README.")
+    if cleaned:
+        msg += ("\nOfficial binary artifacts removed (switched to "
+                "equivalent): " + ", ".join(cleaned))
     if passwords is not None:
         msg += "\n" + set_shared_passwords("ILLU-UDP1", passwords)
     dnat_remove("udp-custom")
@@ -1063,10 +1242,57 @@ def install_udp_custom(passwords=None, dnat=False):
                 "-> 36712 (shadows other UDP services)" % (n, openvpn_udp_port()))
     return msg
 
+def _install_udp_custom_official(dnat=False):
+    """ePro udp-custom binary, unprivileged + shadow group for PAM.
+
+    The binary as root adds blanket DNAT 1:65535 and never removes it;
+    as a dedicated unprivileged user it cannot touch iptables, so the
+    manager owns DNAT (busy UDP ports excluded) via systemd hooks."""
+    import json
+    _busy_guard(36712, "udp", own_unit="illumoria-udp-relay",
+                own_port=36712, label="UDP Custom port")
+    d = _official_dir("udp-custom")
+    binary = _official_binary("udp-custom")
+    sha = official.download_verified("udp-custom", binary)
+    user = _OFFICIAL_USERS["udp-custom"]
+    _ensure_system_user(user, d, groups=("shadow",))
+    _prepare_official_dir("udp-custom")
+    write(os.path.join(d, "config.json"),
+          json.dumps(official.udp_custom_config(), indent=2) + "\n", 0o644)
+    _write_marker("udp-custom/engine", "official")
+    busy_udp = [p for p, proto in listening() if proto == "udp"]
+    excludes = official.udp_dnat_excludes(busy_udp, openvpn_udp_port())
+    ranges = _dnat_ranges(excludes) if dnat else []
+    extra = _official_unit_extra("udp-custom", ranges, 36712)
+    dnat_remove("udp-custom")
+    unit("illumoria-udp-relay", "ePro UDP Custom (official binary)",
+         "%s server --config %s" % (binary, os.path.join(d, "config.json")),
+         extra=extra)
+    msg = ("Official ePro UDP Custom binary on 36712/udp (PAM SSH "
+           "account auth, unprivileged user %s + shadow group, "
+           "SHA256 %s verified). HTTP Custom UDP Custom mode: host "
+           "%s, port range 1-65535, username/password = SSH account. "
+           "Closed third-party binary, no license — opt-in confirmed."
+           % (user, sha[:16] + "...", DOMAIN))
+    if dnat:
+        msg += ("\nDNAT ON (manager-owned, persisted via systemd): "
+                "%d rule(s), UDP 1-65535 except busy/fixed %s -> 36712"
+                % (len(ranges), ",".join(str(p) for p in excludes)))
+    else:
+        msg += ("\nDNAT OFF: clients must use port 36712 directly "
+                "(1-65535 range needs DNAT).")
+    return msg
+
 def uninstall_udp_custom():
+    was_official = engine("udp-custom") == "official"
     remove_unit("illumoria-udp-relay")
     n = dnat_remove("udp-custom")
-    return "UDP relay removed, %d DNAT rule(s) removed" % n
+    cleaned = _cleanup_official("udp-custom")
+    label = "Official UDP Custom" if was_official else "UDP relay"
+    msg = "%s removed, %d DNAT rule(s) removed" % (label, n)
+    if cleaned:
+        msg += "; removed " + ", ".join(cleaned)
+    return msg
 
 # ------------------------------------------------------------- ssl tunnel
 def install_ssl_tunnel(port=None):
@@ -1721,58 +1947,219 @@ def uninstall_3xui():
     return _uninstall_panel("3x-ui")
 
 # ------------------------------------------------- zivpn / hcr / psiphon
-def install_zivpn(passwords=None, dnat=False):
+def install_zivpn(passwords=None, dnat=False, engine="equivalent",
+                  official_confirm=False):
+    if _require_official("zivpn", engine, official_confirm):
+        return _install_zivpn_official(dnat=dnat)
+    _busy_guard(5667, "udp", own_unit="illumoria-zivpn",
+                own_port=5667, label="ZiVPN port")
+    cleaned = _stop_for_switch("zivpn", "illumoria-zivpn")
     unit("illumoria-zivpn", "Illumoria ZiVPN-equivalent UDP tunnel",
          "/usr/bin/python3 %s/servers/udp_relay.py 5667 ILLU-ZI1" % OPT)
     msg = ("ZiVPN-equivalent UDP tunnel on 5667/udp, auth handshake "
            "'ILLU-ZI1 <user> <pass>' -> SSH. Official ZiVPN app will NOT "
            "connect (closed Hysteria-1-derived protocol, no public spec).")
+    if cleaned:
+        msg += ("\nOfficial binary artifacts removed (switched to "
+                "equivalent): " + ", ".join(cleaned))
     if passwords is not None:
         msg += "\n" + set_shared_passwords("ILLU-ZI1", passwords)
         if passwords:
             msg += " (handshake user 'zi' + shared password)"
     dnat_remove("zivpn")
     if dnat:
-        n = dnat_apply("zivpn", 5667, exclude=[5667], lo=6000, hi=19999)
+        busy = [p for p, proto in listening() if proto == "udp"]
+        n = dnat_apply("zivpn", 5667,
+                       exclude=official.zivpn_dnat_excludes(busy),
+                       lo=6000, hi=19999)
         msg += "\nDNAT ON: %d rule(s), UDP 6000-19999 -> 5667" % n
     return msg
 
+def _zivpn_meta_path(base=None):
+    return os.path.join(base or BASE, "zivpn", "users-meta.json")
+
+def zivpn_official_password(username, base=None):
+    """Per-user official ZiVPN password from root-only meta, or None."""
+    import json
+    try:
+        meta = json.load(open(_zivpn_meta_path(base)))
+        return (meta.get(username) or {}).get("password")
+    except Exception:
+        return None
+
+def _write_zivpn_official_config():
+    """Sync per-user passwords from manager users -> config.json+meta.
+
+    Returns (meta, passwords, changed). Eligible = not locked, not
+    expired, quota not exceeded (meta keeps expiry/quota snapshot)."""
+    import json
+    from . import db
+    d = _official_dir("zivpn")
+    _prepare_official_dir("zivpn")
+    try:
+        existing = json.load(open(_zivpn_meta_path()))
+    except Exception:
+        existing = {}
+    meta, passwords, changed = official.sync_zivpn_meta(
+        db.list_users(), existing, int(time.time()))
+    cert, key = _copy_official_cert("zivpn")
+    user = _OFFICIAL_USERS["zivpn"]
+    write(os.path.join(d, "config.json"),
+          json.dumps(official.zivpn_config(passwords, cert, key),
+                     indent=2) + "\n", 0o600)
+    _chown(os.path.join(d, "config.json"), user, 0o600)
+    write(_zivpn_meta_path(), json.dumps(meta, indent=2) + "\n", 0o600)
+    return meta, passwords, changed
+
+def sync_zivpn_official():
+    """Checker hook: re-sync ZiVPN passwords, restart on change only.
+
+    Locked/expired/quota-exceeded users lose access within one checker
+    cycle. No-op unless official ZiVPN is installed."""
+    if engine("zivpn") != "official" or not _unit_file("illumoria-zivpn"):
+        return False
+    _meta, _passwords, changed = _write_zivpn_official_config()
+    if changed and service_active("illumoria-zivpn"):
+        run(["systemctl", "restart", "illumoria-zivpn"], check=False)
+    return changed
+
+def _install_zivpn_official(dnat=False):
+    _busy_guard(5667, "udp", own_unit="illumoria-zivpn",
+                own_port=5667, label="ZiVPN port")
+    d = _official_dir("zivpn")
+    binary = _official_binary("zivpn")
+    sha = official.download_verified("zivpn", binary)
+    user = _OFFICIAL_USERS["zivpn"]
+    _ensure_system_user(user, d)
+    _prepare_official_dir("zivpn")
+    meta, passwords, _changed = _write_zivpn_official_config()
+    _write_marker("zivpn/engine", "official")
+    busy_udp = [p for p, proto in listening() if proto == "udp"]
+    excludes = official.zivpn_dnat_excludes(busy_udp)
+    ranges = _dnat_ranges(excludes, 6000, 19999) if dnat else []
+    extra = _official_unit_extra("zivpn", ranges, 5667)
+    dnat_remove("zivpn")
+    unit("illumoria-zivpn", "ZiVPN (official binary)",
+         "%s server -c %s" % (binary, os.path.join(d, "config.json")),
+         extra=extra)
+    real = [k for k in meta if not k.startswith("_")]
+    msg = ("Official ZiVPN binary on 5667/udp (obfs zivpn, self-signed "
+           "cert, unprivileged user %s, SHA256 %s verified). "
+           "Per-user random passwords synced for %d manager user(s)%s; "
+           "locked/expired/quota-exceeded users are removed by the "
+           "checker (restart on change). Attribution: contact@zivpn.com. "
+           "Closed third-party binary, no license — opt-in confirmed."
+           % (user, sha[:16] + "...", len(real),
+              "" if real else " (placeholder only until a user exists)"))
+    if dnat:
+        msg += ("\nDNAT ON (manager-owned, persisted via systemd): "
+                "%d rule(s), UDP 6000-19999%s -> 5667"
+                % (len(ranges),
+                   (" except busy " + ",".join(str(p) for p in excludes))
+                   if excludes else ""))
+    else:
+        msg += "\nDNAT OFF: clients must use port 5667 directly."
+    return msg
+
 def uninstall_zivpn():
+    was_official = engine("zivpn") == "official"
     remove_unit("illumoria-zivpn")
     n = dnat_remove("zivpn")
-    return "ZiVPN-equivalent removed, %d DNAT rule(s) removed" % n
+    cleaned = _cleanup_official("zivpn")
+    label = "Official ZiVPN" if was_official else "ZiVPN-equivalent"
+    msg = "%s removed, %d DNAT rule(s) removed" % (label, n)
+    if cleaned:
+        msg += "; removed " + ", ".join(cleaned)
+    return msg
 
-def install_hcr(tls=False, port=None):
+def install_hcr(tls=False, port=None, engine="equivalent",
+                official_confirm=False):
     """single-screen TLS on/off (Channel404 parity: default port
     8080, TLS OFF). DT Proxy also defaults to 8080, so installing
     HCR while DT Proxy holds 8080 fails honestly via the busy-port
-    guard instead of claiming SUCCESS on a dead listener."""
+    guard instead of claiming SUCCESS on a dead listener.
+    engine='official' downloads the closed HCR binary instead
+    (transport auto + self-signed cert, finite connection caps)."""
+    if _require_official("hcr", engine, official_confirm):
+        return _install_hcr_official(port=port)
     port = _check_port(port or hcr_port(), "HCR port")
     hint = ("DT Proxy also defaults to 8080 — stop DT Proxy or pick "
             "another HCR port." if port == 8080 else "")
     _busy_guard(port, "tcp", own_unit="illumoria-hcr",
                 own_port=_marker_port_or_none("hcr/port"),
                 label="HCR port", hint=hint)
+    cleaned = _stop_for_switch("hcr", "illumoria-hcr")
     _write_marker("hcr/port", str(port))
+    _write_marker("hcr/engine", "equivalent")
     if tls:
         cert, key = tls_cert("hcr")
         unit("illumoria-hcr", "Illumoria HCR-equivalent TLS tunnel",
              "/usr/bin/python3 %s/servers/hcr_tls.py %d %s %s" % (OPT, port, cert, key))
         _write_marker("hcr/mode", "tls")
-        return ("HCR-equivalent TLS tunnel on %d/tcp -> SSH 22 (%s cert, SNI %s). "
-                "Official HCR clients will NOT connect (proprietary framed "
-                "protocol, no public spec); use SSH+SSL/stunnel mode."
-                % (port, "Let's Encrypt" if le_cert() else "self-signed", DOMAIN))
-    unit("illumoria-hcr", "Illumoria HCR-equivalent plain tunnel",
-         "/usr/bin/python3 %s/servers/hcr_tls.py %d none none" % (OPT, port))
-    _write_marker("hcr/mode", "plain")
-    return ("HCR-equivalent plain (no TLS) tunnel on %d/tcp -> SSH 22. " % port +
-            "Official HCR clients will NOT connect (proprietary framed "
-            "protocol, no public spec); use SSH direct/payload mode.")
+        msg = ("HCR-equivalent TLS tunnel on %d/tcp -> SSH 22 (%s cert, SNI %s). "
+               "Official HCR clients will NOT connect (proprietary framed "
+               "protocol, no public spec); use SSH+SSL/stunnel mode."
+               % (port, "Let's Encrypt" if le_cert() else "self-signed", DOMAIN))
+    else:
+        unit("illumoria-hcr", "Illumoria HCR-equivalent plain tunnel",
+             "/usr/bin/python3 %s/servers/hcr_tls.py %d none none" % (OPT, port))
+        _write_marker("hcr/mode", "plain")
+        msg = ("HCR-equivalent plain (no TLS) tunnel on %d/tcp -> SSH 22. "
+               % port +
+               "Official HCR clients will NOT connect (proprietary framed "
+               "protocol, no public spec); use SSH direct/payload mode.")
+    if cleaned:
+        msg += ("\nOfficial binary artifacts removed (switched to "
+                "equivalent): " + ", ".join(cleaned))
+    return msg
+
+def _install_hcr_official(port=None):
+    port = _check_port(port or hcr_port(), "HCR port")
+    hint = ("DT Proxy also defaults to 8080 — stop DT Proxy or pick "
+            "another HCR port." if port == 8080 else "")
+    _busy_guard(port, "tcp", own_unit="illumoria-hcr",
+                own_port=_marker_port_or_none("hcr/port"),
+                label="HCR port", hint=hint)
+    d = _official_dir("hcr")
+    binary = _official_binary("hcr")
+    sha = official.download_verified("hcr", binary)
+    user = _OFFICIAL_USERS["hcr"]
+    _ensure_system_user(user, d)
+    _prepare_official_dir("hcr")
+    cert, key = _copy_official_cert("hcr")
+    _write_marker("hcr/port", str(port))
+    _write_marker("hcr/engine", "official")
+    _write_marker("hcr/mode", "official")
+    argv = official.hcr_args(binary, port, cert, key)
+    unit("illumoria-hcr", "HCR Server (official binary)",
+         " ".join(argv), extra=_official_unit_extra("hcr"))
+    return ("Official HCR binary on %d/tcp -> SSH 22 (transport auto "
+            "TLS+plain, self-signed cert SNI %s, unprivileged user %s, "
+            "caps connections=512 sessions=64 per-ip=8, SHA256 %s "
+            "verified). No auth in binary — SSH auth behind it. "
+            "Provenance: user-supplied third-party installer repo, not "
+            "a verified original release. Closed binary, no license — "
+            "opt-in confirmed."
+            % (port, DOMAIN, user, sha[:16] + "..."))
 
 def uninstall_hcr():
+    was_official = engine("hcr") == "official"
     remove_unit("illumoria-hcr")
-    return "HCR-equivalent removed"
+    if was_official:
+        cleaned = _cleanup_official("hcr")
+    else:
+        # Equivalent uninstall keeps port/mode/cert markers for
+        # reinstall (pre-official behaviour); drop engine marker only.
+        cleaned = []
+        marker = os.path.join(BASE, "hcr", "engine")
+        if os.path.exists(marker):
+            os.remove(marker)
+            cleaned.append("hcr/engine")
+    label = "Official HCR" if was_official else "HCR-equivalent"
+    msg = label + " removed"
+    if cleaned:
+        msg += "; removed " + ", ".join(cleaned)
+    return msg
 
 def _psiphond_compatible(binary):
     """(ok, detail): can this psiphond binary actually execute here?
@@ -2055,9 +2442,13 @@ def install_dt_proxy():
                      "to another port.")
     unit("illumoria-dt-proxy", "Illumoria DT Proxy-equivalent (payload -> SSH)",
          "/usr/bin/python3 %s/servers/dt_proxy.py 8080" % OPT)
-    return ("DT Proxy-equivalent on 8080/tcp: HTTP payload (101) / CONNECT / "
-            "plain SSH -> SSH 22. Official DTunnel app in DTunnel-protocol "
-            "mode will NOT connect (proprietary protocol); SSH+payload mode will.")
+    msg = ("DT Proxy-equivalent on 8080/tcp: HTTP payload (101) / CONNECT / "
+           "plain SSH -> SSH 22. Official DTunnel app in DTunnel-protocol "
+           "mode will NOT connect (proprietary protocol); SSH+payload mode will.\n"
+           + official.DTUNNEL_NOTE)
+    for warning in official.dtunnel_defensive_warnings():
+        msg += "\n" + warning
+    return msg
 
 def uninstall_dt_proxy():
     remove_unit("illumoria-dt-proxy")
@@ -2130,7 +2521,9 @@ PLACEHOLDER_INFO = {}
 def install(name, **opts):
     """Disk pre-check -> install -> verify port/service before SUCCESS.
     opts: ws-proxy/openvpn mode=..., hcr tls=True/False (default
-    False), ovpn-payload/nginx port=... ."""
+    False), ovpn-payload/nginx port=...; udp-custom/zivpn/hcr
+    engine=official|equivalent + official_confirm=True (explicit
+    opt-in for the closed third-party binary)."""
     if name in PLACEHOLDERS:
         return PLACEHOLDER_INFO[name]
     if name not in INSTALLERS:
@@ -2158,10 +2551,11 @@ def uninstall(name):
         raise ValueError("unknown protocol: " + name)
     if name in PANELS and panel_kind() != name:
         return UNINSTALLERS[name]()  # not-installed message, touches nothing
+    targets = _verify_targets(name)
     msg = UNINSTALLERS[name]()
-    ok, detail = verify_removed(name)
+    ok, detail = verify_removed(name, targets=targets)
     msg += "\n%s Verified removed: %s" % ("✅" if ok else "⚠️", detail)
-    leftovers = iptables_leftovers(name)
+    leftovers = iptables_leftovers(name, targets=targets)
     if leftovers:
         msg += ("\n⚠️ iptables NAT leftover rule(s) still reference this "
                 "port (not created by Illumoria Manager, left untouched):\n"
@@ -2227,17 +2621,52 @@ def info(name):
             lines.append("Panel port: %s" % panel_port(name))
             lines.append("Credentials: cat %s (root only)"
                          % panel_env_path(name))
+    if name in official.OFFICIAL_PROTOCOLS:
+        eng = engine(name)
+        lines.append("Engine: %s" % (
+            "OFFICIAL binary (closed third-party, no license, "
+            "downloaded at install, pinned SHA256)"
+            if eng == "official" else
+            "Illumoria equivalent (own implementation; official "
+            "binary available at install with opt-in warning)"))
+        if eng == "official":
+            spec = official.SPECS[name]
+            lines.append("Official source: %s (%s)" % (
+                spec["label"], spec["version"]))
+            lines.append("Pinned SHA256: %s" % spec["sha256"])
     if name == "udp-custom":
-        lines.append("Handshake: ILLU-UDP1 <user> <pass> (own protocol; "
-                     "HTTP Custom UDP Custom mode will NOT connect)")
+        if engine(name) == "official":
+            lines.append("Auth: PAM SSH account (username/password); "
+                         "client port range 1-65535 with manager DNAT "
+                         "(busy UDP ports excluded), else 36712")
+            lines.append("Runs unprivileged (%s + shadow); manager "
+                         "owns DNAT rules, removed on uninstall"
+                         % _OFFICIAL_USERS[name])
+        else:
+            lines.append("Handshake: ILLU-UDP1 <user> <pass> (own protocol; "
+                         "HTTP Custom UDP Custom mode will NOT connect)")
     if name == "zivpn":
-        lines.append("Handshake: ILLU-ZI1 <user> <pass> (own equivalent; "
-                     "official ZiVPN app will NOT connect)")
+        if engine(name) == "official":
+            lines.append("Auth: per-user random password (no username), "
+                         "obfs zivpn, port 5667 / DNAT 6000-19999; "
+                         "synced from manager users, checker removes "
+                         "locked/expired/quota-exceeded")
+            lines.append("Attribution: contact@zivpn.com")
+        else:
+            lines.append("Handshake: ILLU-ZI1 <user> <pass> (own equivalent; "
+                         "official ZiVPN app will NOT connect)")
     if name == "hcr":
         lines.append("Port: %d (default 8080, TLS default OFF; DT "
                      "Proxy also defaults to 8080 — only one can "
                      "hold it)" % hcr_port())
-        if hcr_tls():
+        if engine(name) == "official":
+            lines.append("Transport: auto (TLS+plain one port), "
+                         "self-signed cert, SNI %s; no auth in binary, "
+                         "SSH auth behind it; caps 512/64/8" % DOMAIN)
+            lines.append("Provenance: user-supplied third-party "
+                         "installer repo, not a verified original "
+                         "HCR release")
+        elif hcr_tls():
             lines.append("TLS: ON — SSH+SSL/stunnel mode, SNI %s (own "
                          "equivalent; official HCR clients will NOT "
                          "connect)" % DOMAIN)
@@ -2250,6 +2679,8 @@ def info(name):
                      "DTunnel-protocol mode will NOT connect)")
         lines.append("Port 8080 is shared default with HCR — only one "
                      "of DT Proxy / HCR can hold it")
+        lines.append(official.DTUNNEL_NOTE)
+        lines.extend(official.dtunnel_defensive_warnings())
     if name == "ovpn-payload":
         target = ovpn_payload_target_port()
         lines.append("HTTP payload (101) / CONNECT / direct TCP -> "

@@ -158,6 +158,14 @@ def cron_check(verbose=False):
                 for pid in excess:
                     subprocess.run(["kill", "-KILL", str(pid)], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
                 actions.append("conn limit, killed %d session(s) of %s" % (len(excess), name))
+    # Official ZiVPN: password list must follow lock/expiry/quota
+    # state decided above (restart only when the list changed).
+    try:
+        from . import protocols
+        if protocols.sync_zivpn_official():
+            actions.append("zivpn official passwords re-synced (restarted)")
+    except Exception as e:
+        actions.append("zivpn official sync failed: %s" % e)
     if verbose:
         for a in actions:
             print(a)

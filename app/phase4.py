@@ -332,7 +332,15 @@ def client_config(username, password=None, save=True, status_rows=None,
             hport = live[0]
             mode = _marker_text(base, "hcr/mode")
             tls = (mode != "plain") if mode else protocols.hcr_tls()
-            if tls:
+            if protocols.engine("hcr", base) == "official":
+                lines.append(" HCR         : %s port %d%s, OFFICIAL binary, "
+                             "transport auto (TLS+plain), SNI %s, "
+                             "self-signed cert (accept/allow insecure "
+                             "in app), SSH username/password"
+                             % (domain, hport,
+                                " (default)" if hport == 8080 else "",
+                                domain))
+            elif tls:
                 lines.append(" HCR         : %s port %d%s, SSH+SSL mode, "
                              "SNI %s" % (domain, hport,
                                          " (default)" if hport == 8080 else "",
@@ -344,9 +352,30 @@ def client_config(username, password=None, save=True, status_rows=None,
                              % (domain, hport,
                                 " (default)" if hport == 8080 else ""))
     if up("udp-custom", 36712, "udp"):
-        lines.append(" UDP relay   : %s port 36712/udp (own ILLU-UDP1 protocol)" % domain)
+        if protocols.engine("udp-custom", base) == "official":
+            lines += [
+                " UDP Custom  : %s:1-65535@%s:%s (OFFICIAL ePro, "
+                "HTTP Custom UDP Custom mode)" % (
+                    domain, username,
+                    password or "(your SSH password)"),
+                "   Host %s, port range 1-65535 (DNAT; busy UDP ports "
+                "excluded), username/password = SSH account" % domain,
+            ]
+        else:
+            lines.append(" UDP relay   : %s port 36712/udp (own ILLU-UDP1 protocol)" % domain)
     if up("zivpn", 5667, "udp"):
-        lines.append(" ZiVPN       : %s port 5667/udp (own ILLU-ZI1 protocol)" % domain)
+        if protocols.engine("zivpn", base) == "official":
+            zi_pw = protocols.zivpn_official_password(username, base)
+            lines += [
+                " ZiVPN       : %s port 5667/udp (OFFICIAL ZiVPN app, "
+                "obfs zivpn)" % domain,
+                "   Password  : %s (per-user, no username)"
+                % (zi_pw or "(not synced yet - ask admin)"),
+                "   Port range: 6000-19999 (DNAT) or 5667 direct, "
+                "obfs: zivpn",
+            ]
+        else:
+            lines.append(" ZiVPN       : %s port 5667/udp (own ILLU-ZI1 protocol)" % domain)
     psi_ports = protocols.psiphon_ports(base)
     psi_live = ["%s %d/%s" % (label, psi_ports[key], transport)
                 for key, label, _p, transport, _d

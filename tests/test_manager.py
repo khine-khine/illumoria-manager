@@ -1,12 +1,12 @@
 """Unit tests: OS detection/dry-run, menu cancel-safety, protocol
 markers/verify targets, DNAT ranges, nginx config, shared passwords,
 banner encoding. Run: python3 -m unittest discover -s tests -v"""
-import os, subprocess, sys, tempfile, unittest
+import hashlib, io, json, os, subprocess, sys, tarfile, tempfile, unittest
 from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
-from app import menu, phase4, protocols
+from app import backup, menu, official, phase4, protocols
 
 
 def run_installer(os_release_text, *args, **env_extra):
@@ -113,13 +113,15 @@ class TestMenuCancelSafety(unittest.TestCase):
 
     def test_defaults(self):
         self.assertEqual(self._opts("ssl-tunnel", [""]), {"port": 444})
-        self.assertEqual(self._opts("hcr", ["", ""]),
-                         {"port": 8080, "tls": False})
+        self.assertEqual(self._opts("hcr", ["", "", ""]),
+                         {"engine": "equivalent", "port": 8080,
+                          "tls": False})
         self.assertEqual(self._opts("x-ui", [""]), {"version": "latest"})
         opts = self._opts("dnstt", ["", "", ""])
         self.assertEqual(opts["backend_port"], 8787)
-        opts = self._opts("udp-custom", ["", ""])
-        self.assertEqual(opts, {"passwords": [], "dnat": True})
+        opts = self._opts("udp-custom", ["", "", ""])
+        self.assertEqual(opts, {"engine": "equivalent", "passwords": [],
+                                "dnat": True})
         self.assertEqual(self._opts("psiphon", ["", "", "", "", ""]),
                          {"ossh_port": 8443, "ssh_port": 2222,
                           "quic_port": 8444, "tls_port": 8445,
@@ -932,3 +934,225 @@ class TestMustFix20261229(unittest.TestCase):
         src = open(os.path.join(ROOT, "license-server/worker.js")).read()
         self.assertIn('const ip=String(cfIp||body.ip||"")', src)
         self.assertNotIn('body.ip||req.headers.get("CF-Connecting-IP")', src)
+
+
+class TestOfficialBinaries(unittest.TestCase):
+    def test_specs_pinned_https_sha256(self):
+        self.assertEqual(set(official.SPECS),
+                         {"udp-custom", "zivpn", "hcr"})
+        for name, spec in official.SPECS.items():
+            self.assertTrue(spec["url"].startswith("https://"), name)
+            self.assertEqual(len(spec["sha256"]), 64, name)
+            int(spec["sha256"], 16)
+            warn = official.warning_text(name)
+            self.assertIn("CLOSED THIRD-PARTY", warn)
+            self.assertIn("no published license", warn)
+            self.assertIn(spec["sha256"], warn)
+        self.assertIn("contact@zivpn.com",
+                      official.warning_text("zivpn"))
+        self.assertIn("Provenance", official.warning_text("hcr"))
+        self.assertIn("blanket", official.warning_text("udp-custom"))
+
+    def test_arch_gate_amd64_only(self):
+        self.assertEqual(official.check_arch("x86_64"), "amd64")
+        self.assertEqual(official.check_arch("amd64"), "amd64")
+        for machine in ("aarch64", "armv7l", ""):
+            with self.assertRaises(RuntimeError):
+                official.check_arch(machine)
+
+    def test_official_requires_opt_in_confirm(self):
+        for fn in (protocols.install_udp_custom, protocols.install_zivpn,
+                   protocols.install_hcr):
+            with self.assertRaises(RuntimeError) as ctx:
+                fn(engine="official")
+            self.assertIn("opt-in", str(ctx.exception))
+        with self.assertRaises(ValueError):
+            protocols.install_zivpn(engine="bogus")
+
+    def test_download_sha256_fail_closed(self):
+        payload = b"not the real binary"
+        class Resp(io.BytesIO):
+            def __enter__(self):
+                return self
+            def __exit__(self, *a):
+                return False
+        with tempfile.TemporaryDirectory() as d:
+            dest = os.path.join(d, "bin", "udp-custom")
+            with self.assertRaises(RuntimeError) as ctx:
+                official.download_verified(
+                    "udp-custom", dest,
+                    opener=lambda req, timeout=0: Resp(payload))
+            self.assertIn("SHA256 mismatch", str(ctx.exception))
+            self.assertFalse(os.path.exists(dest))
+            self.assertFalse(os.path.exists(dest + ".download"))
+
+    def test_download_verified_and_hcr_tar_extract(self):
+        payload = b"fake-binary-bytes"
+        digest = hashlib.sha256(payload).hexdigest()
+        class Resp(io.BytesIO):
+            def __enter__(self):
+                return self
+            def __exit__(self, *a):
+                return False
+        with tempfile.TemporaryDirectory() as d:
+            dest = os.path.join(d, "udp-custom")
+            with mock.patch.dict(official.SPECS["udp-custom"],
+                                 {"sha256": digest}):
+                got = official.download_verified(
+                    "udp-custom", dest,
+                    opener=lambda req, timeout=0: Resp(payload))
+            self.assertEqual(got, digest)
+            self.assertEqual(open(dest, "rb").read(), payload)
+            # HCR: tarball hash + extracted binary hash both pinned
+            buf = io.BytesIO()
+            with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+                info = tarfile.TarInfo(
+                    "httptweak-server-linux-amd64/assets/linux-amd64/"
+                    "hcr-server")
+                info.size = len(payload)
+                tar.addfile(info, io.BytesIO(payload))
+            tar_bytes = buf.getvalue()
+            dest2 = os.path.join(d, "hcr-server")
+            with mock.patch.dict(official.SPECS["hcr"], {
+                    "sha256": hashlib.sha256(tar_bytes).hexdigest(),
+                    "binary_sha256": digest}):
+                got = official.download_verified(
+                    "hcr", dest2,
+                    opener=lambda req, timeout=0: Resp(tar_bytes))
+            self.assertEqual(got, digest)
+            self.assertEqual(open(dest2, "rb").read(), payload)
+
+    def test_configs(self):
+        self.assertEqual(official.udp_custom_config()["listen"], ":36712")
+        self.assertEqual(official.udp_custom_config()["auth"],
+                         {"mode": "passwords"})
+        zi = official.zivpn_config(["pw1"], "/c.pem", "/k.pem")
+        self.assertEqual(zi["listen"], ":5667")
+        self.assertEqual(zi["obfs"], "zivpn")
+        self.assertEqual(zi["auth"]["config"], ["pw1"])
+        args = official.hcr_args("/bin/hcr", 8080, "/c", "/k")
+        for flag in ("--listen", "--target", "--transport",
+                     "--max-connections", "--max-sessions",
+                     "--max-sessions-per-ip"):
+            self.assertIn(flag, args)
+        self.assertIn("auto", args)
+
+    def test_zivpn_password_sync_eligibility(self):
+        now = 1_700_000_000
+        users = [
+            {"username": "ok", "locked": 0, "expires_at": now + 100,
+             "quota_gb": 10, "used_bytes": 0},
+            {"username": "locked", "locked": 1,
+             "expires_at": now + 100, "quota_gb": 0, "used_bytes": 0},
+            {"username": "expired", "locked": 0,
+             "expires_at": now - 1, "quota_gb": 0, "used_bytes": 0},
+            {"username": "quota", "locked": 0,
+             "expires_at": now + 100, "quota_gb": 1,
+             "used_bytes": 2 * 1024 ** 3},
+        ]
+        meta, passwords, changed = official.sync_zivpn_meta(users, {}, now)
+        self.assertEqual(list(meta), ["ok"])
+        self.assertTrue(changed)
+        self.assertEqual(passwords, [meta["ok"]["password"]])
+        self.assertEqual(meta["ok"]["quota_gb"], 10)
+        # stable password + no change on re-sync
+        meta2, _pw, changed2 = official.sync_zivpn_meta(users, meta, now)
+        self.assertEqual(meta2["ok"]["password"], meta["ok"]["password"])
+        self.assertFalse(changed2)
+        # locking the last user drops to placeholder, counts as change
+        users[0]["locked"] = 1
+        meta3, _pw, changed3 = official.sync_zivpn_meta(users, meta, now)
+        self.assertEqual(list(meta3), ["_placeholder"])
+        self.assertTrue(changed3)
+
+    def test_dnat_excludes(self):
+        excludes = official.udp_dnat_excludes([8444, 53, 9999], 1194)
+        for port in (53, 7300, 5667, 1194, 443, 36712, 8444, 9999):
+            self.assertIn(port, excludes)
+        ranges = protocols._dnat_ranges(excludes)
+        for a, b in ranges:
+            for port in excludes:
+                self.assertFalse(a <= port <= b)
+        self.assertEqual(official.zivpn_dnat_excludes([5667, 7000, 53]),
+                         [7000])
+        script = protocols.dnat_script("zivpn", 5667,
+                                       [(6000, 6999), (7001, 19999)],
+                                       iface="eth0")
+        self.assertIn("illumoria-dnat:zivpn", script)
+        self.assertIn("-C PREROUTING", script)
+        self.assertIn("while iptables -t nat -D", script)
+
+    def test_engine_marker_and_menu_choice(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(protocols.engine("zivpn", d), "equivalent")
+            os.makedirs(os.path.join(d, "zivpn"))
+            open(os.path.join(d, "zivpn", "engine"), "w").write("official\n")
+            self.assertEqual(protocols.engine("zivpn", d), "official")
+        # menu: official needs warning confirm; declining cancels
+        def opts(name, answers):
+            it = iter(answers)
+            def fake_ask(label, default=""):
+                v = next(it, "")
+                return v if v else default
+            with mock.patch.object(menu, "ask", side_effect=fake_ask):
+                return menu._install_opts(name)
+        self.assertIsNone(opts("zivpn", ["2", "n"]))
+        self.assertIsNone(opts("hcr", ["2", ""]))
+        got = opts("zivpn", ["2", "y", ""])
+        self.assertEqual(got, {"engine": "official",
+                               "official_confirm": True, "dnat": True})
+        got = opts("hcr", ["2", "y", "18080"])
+        self.assertEqual(got, {"engine": "official",
+                               "official_confirm": True, "port": 18080})
+
+    def test_dtunnel_note_and_defensive_warnings(self):
+        self.assertIn("own DTunnel token", official.DTUNNEL_NOTE)
+        self.assertIn("404", official.DTUNNEL_NOTE)
+        warnings = official.dtunnel_defensive_warnings(
+            hosts_text="1.2.3.4 dtunnel.example\n127.0.0.1 localhost\n",
+            cert_paths=["/etc/falconfire.crt"],
+            exists=lambda p: True)
+        self.assertEqual(len(warnings), 2)
+        self.assertIn("/etc/hosts pin", warnings[0])
+        self.assertIn("falconfire.crt", warnings[1])
+        self.assertEqual(official.dtunnel_defensive_warnings(
+            hosts_text="", cert_paths=[], exists=lambda p: False), [])
+
+    def test_backup_excludes_official_binaries(self):
+        for name in ("etc/illumoria-manager/zivpn/bin/udp-zivpn",
+                     "etc/illumoria-manager/udp-custom/bin/udp-custom",
+                     "etc/illumoria-manager/hcr/bin/hcr-server"):
+            info = tarfile.TarInfo(name)
+            self.assertIsNone(backup._backup_filter(info), name)
+        info = tarfile.TarInfo("etc/illumoria-manager/zivpn/config.json")
+        self.assertIsNotNone(backup._backup_filter(info))
+
+    def test_client_config_official_modes(self):
+        with tempfile.TemporaryDirectory() as d:
+            for name in ("udp-custom", "zivpn", "hcr"):
+                os.makedirs(os.path.join(d, name))
+                open(os.path.join(d, name, "engine"), "w").write(
+                    "official\n")
+            open(os.path.join(d, "hcr", "port"), "w").write("18080\n")
+            with open(os.path.join(d, "zivpn", "users-meta.json"),
+                      "w") as f:
+                json.dump({"t1": {"password": "zipw123"}}, f)
+            rows = [{"name": n, "active": True}
+                    for n in ("udp-custom", "zivpn", "hcr")]
+            user = {"username": "t1", "quota_gb": 0, "used_bytes": 0,
+                    "conn_limit": 1, "expires_at": 4102444800}
+            with mock.patch.object(phase4.db, "get_user",
+                                   return_value=user), \
+                 mock.patch.object(phase4.tools, "load_config",
+                                   return_value={"domain": "h.example"}):
+                text, _ = phase4.client_config(
+                    "t1", "sshpw", save=False, status_rows=rows,
+                    listening_ports={(36712, "udp"), (5667, "udp"),
+                                     (18080, "tcp")},
+                    base=d, ssh_ports=[22])
+            self.assertIn("h.example:1-65535@t1:sshpw", text)
+            self.assertIn("zipw123", text)
+            self.assertIn("obfs zivpn", text)
+            self.assertIn("6000-19999", text)
+            self.assertIn("OFFICIAL binary", text)
+            self.assertIn("self-signed cert", text)

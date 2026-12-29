@@ -79,6 +79,14 @@ def collect_system_users(etc=ETC):
     return out
 
 
+# Official closed third-party binaries are download-at-install only:
+# never copied into a backup archive (reinstall re-downloads + verifies).
+_OFFICIAL_BIN_RE = re.compile(
+    r"illumoria-manager/(udp-custom|zivpn|hcr)/bin(/|$)")
+
+def _backup_filter(info):
+    return None if _OFFICIAL_BIN_RE.search(info.name) else info
+
 def create_backup(backup_dir=None, paths=None, etc=ETC):
     backup_dir = backup_dir or BACKUP_DIR
     os.makedirs(backup_dir, exist_ok=True)
@@ -92,7 +100,7 @@ def create_backup(backup_dir=None, paths=None, etc=ETC):
         for p in (paths if paths is not None else PATHS):
             src, arc = p if isinstance(p, tuple) else (p, p.lstrip("/"))
             if os.path.exists(src):
-                tar.add(src, arcname=arc)
+                tar.add(src, arcname=arc, filter=_backup_filter)
         for fname, text in sorted(collect_system_users(etc).items()):
             data = text.encode()
             info = tarfile.TarInfo("system-users/" + fname)
